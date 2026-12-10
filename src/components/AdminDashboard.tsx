@@ -69,6 +69,7 @@ import { TopStudentsManageModal } from './TopStudentsManageModal';
 import { PortfolioExportModal } from './PortfolioExportModal';
 import { ClubsScheduleView } from './ClubsScheduleView';
 import { ClubManageModal } from './ClubManageModal';
+import { OlympiadsSection } from './olympiad/OlympiadsSection';
 import { hasPermission } from '../lib/permissions';
 import {
   createClub,
@@ -143,6 +144,8 @@ import type {
   AuditLog,
   ClubItem,
   ClubEnrollment,
+  OlympiadTest,
+  OlympiadAttempt,
 } from '../types';
 
 interface Props {
@@ -159,6 +162,9 @@ interface Props {
   auditLogs: AuditLog[];
   clubs?: ClubItem[];
   enrollments?: ClubEnrollment[];
+  olympiads?: OlympiadTest[];
+  olympiadAttempts?: OlympiadAttempt[];
+  initialTab?: TabType | null;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
   onOpenPdf: (url: string, name?: string, size?: number, title?: string) => void;
   onConfirmModal: (options: {
@@ -182,6 +188,7 @@ type TabType =
   | 'certificates'
   | 'language_certificates'
   | 'events'
+  | 'olympiads'
   | 'announcements'
   | 'clubs'
   | 'admins'
@@ -202,6 +209,9 @@ export const AdminDashboard: React.FC<Props> = ({
   auditLogs = [],
   clubs = [],
   enrollments = [],
+  olympiads = [],
+  olympiadAttempts = [],
+  initialTab = null,
   onNotify,
   onOpenPdf,
   onConfirmModal,
@@ -221,6 +231,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const canViewCertificates = hasPermission(currentUser, 'certificates', 'view');
   const canViewLanguageCertificates = isSuperAdmin || hasPermission(currentUser, 'language_certificates', 'view') || hasPermission(currentUser, 'certificates', 'view');
   const canViewEvents = hasPermission(currentUser, 'events', 'view');
+  const canViewOlympiads = isSuperAdmin || hasPermission(currentUser, 'olympiads', 'view');
   const canViewAnnouncements = hasPermission(currentUser, 'announcements', 'view');
   const canViewAdmins = isSuperAdmin || hasPermission(currentUser, 'admins', 'view');
   const canViewTrash = isSuperAdmin || hasPermission(currentUser, 'trash', 'view');
@@ -247,6 +258,7 @@ export const AdminDashboard: React.FC<Props> = ({
     { id: 'certificates' as TabType, label: 'Sertifikatlar', icon: Award, count: certificates.filter(c => !c.isDeleted).length, visible: canViewCertificates },
     { id: 'language_certificates' as TabType, label: 'Til sertifikatlari', icon: Languages, count: languageCertificates.filter(lc => !lc.isDeleted).length, visible: canViewLanguageCertificates },
     { id: 'events' as TabType, label: 'Tadbirlar', icon: Calendar, count: events.filter(e => !e.isDeleted).length, visible: canViewEvents },
+    { id: 'olympiads' as TabType, label: 'Online Olimpiada', icon: Sparkles, count: olympiads.filter(o => !o.isDeleted).length, visible: canViewOlympiads },
     { id: 'announcements' as TabType, label: "E'lonlar", icon: Bell, count: announcements.filter(a => !a.isDeleted).length, visible: canViewAnnouncements },
     { id: 'clubs' as TabType, label: "To‘garaklar", icon: BookOpen, count: clubs.length, visible: true },
     { id: 'admins' as TabType, label: 'Adminlar va Huquqlar', icon: Shield, count: allUsers.filter(u => (u.role === 'admin' || u.role === 'superAdmin') && !u.isDeleted).length, visible: canViewAdmins },
@@ -262,6 +274,7 @@ export const AdminDashboard: React.FC<Props> = ({
     canViewCertificates,
     canViewLanguageCertificates,
     canViewEvents,
+    canViewOlympiads,
     canViewAnnouncements,
     canViewAdmins,
     canViewTrash,
@@ -273,6 +286,7 @@ export const AdminDashboard: React.FC<Props> = ({
     certificates,
     languageCertificates,
     events,
+    olympiads,
     announcements,
     clubs,
     allUsers,
@@ -280,9 +294,18 @@ export const AdminDashboard: React.FC<Props> = ({
   ]);
 
   const [activeTab, setActiveTab] = useState<TabType>(() => {
+    if (initialTab && adminNavItems.some(item => item.id === initialTab)) {
+      return initialTab;
+    }
     return adminNavItems[0]?.id || 'stats';
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialTab && adminNavItems.some(item => item.id === initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Synchronize activeTab if permissions change and active tab is no longer permitted
   useEffect(() => {
@@ -5237,6 +5260,22 @@ export const AdminDashboard: React.FC<Props> = ({
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* ONLINE OLYMPIADS TAB */}
+      {activeTab === 'olympiads' && (
+        <div className="space-y-6">
+          <OlympiadsSection
+            currentUser={currentUser}
+            olympiads={olympiads}
+            attempts={olympiadAttempts}
+            events={events}
+            certificates={certificates}
+            onNotify={onNotify}
+            onConfirmModal={onConfirmModal}
+            onOpenStudentProfile={onOpenStudentProfile}
+          />
         </div>
       )}
 

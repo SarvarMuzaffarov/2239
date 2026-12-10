@@ -63,6 +63,8 @@ import {
   subscribeClubs,
   subscribeClubEnrollments,
   subscribeFeaturedStudents,
+  subscribeOlympiadTests,
+  subscribeOlympiadAttempts,
   enrollInClub,
   unenrollFromClub,
   type SubscriptionScope,
@@ -86,6 +88,8 @@ import type {
   AuditLog,
   ClubItem,
   ClubEnrollment,
+  OlympiadTest,
+  OlympiadAttempt,
 } from './types';
 
 export default function App() {
@@ -106,6 +110,8 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => offlineStore.get('auditLogs'));
   const [clubs, setClubs] = useState<ClubItem[]>(() => offlineStore.get('clubs'));
   const [clubEnrollments, setClubEnrollments] = useState<ClubEnrollment[]>(() => offlineStore.get('clubEnrollments'));
+  const [olympiadTests, setOlympiadTests] = useState<OlympiadTest[]>(() => offlineStore.get('olympiadTests').filter(o => !o.isDeleted));
+  const [olympiadAttempts, setOlympiadAttempts] = useState<OlympiadAttempt[]>(() => offlineStore.get('olympiadAttempts'));
 
   // Notifications & Modals
   const [toast, setToast] = useState<{
@@ -116,6 +122,7 @@ export default function App() {
 
   // Public Landing Page & Navigation State
   const [currentView, setCurrentView] = useState<'public' | 'dashboard'>('public');
+  const [dashboardInitialTab, setDashboardInitialTab] = useState<string | null>(null);
   const [selectedDirection, setSelectedDirection] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authInitialTab, setAuthInitialTab] = useState<'login' | 'register'>('login');
@@ -398,12 +405,23 @@ export default function App() {
         setCurrentView('dashboard');
         return;
       }
+      if (hash === '#olympiads' || hash === '#online-olimpiada') {
+        setDashboardInitialTab('olympiads');
+        if (currentUser || getCurrentUserSession()) {
+          setCurrentView('dashboard');
+        } else {
+          setAuthInitialTab('login');
+          setAuthModalOpen(true);
+        }
+        return;
+      }
 
       // 8. Public Section Anchors (#togaraklar, #clubs, etc.)
       const cleanHash = hash.replace('#', '').split('?')[0].split('/')[0].toLowerCase();
       const validSections: Record<string, string> = {
         'tadbirlar': 'tadbirlar',
         'events': 'tadbirlar',
+        'olimpiadalar': 'olimpiadalar',
         'elonlar': 'elonlar',
         'announcements': 'elonlar',
         'loyihalar': 'loyihalar',
@@ -646,6 +664,9 @@ export default function App() {
     const unsubAnnouncements = subscribeAnnouncements(setAnnouncements);
     const unsubClubs = subscribeClubs(setClubs, scope);
     const unsubClubEnrollments = subscribeClubEnrollments(setClubEnrollments, scope);
+    const unsubOlympiadTests = subscribeOlympiadTests(items => {
+      setOlympiadTests(items.filter(o => !o.isDeleted));
+    });
     const unsubFeatured = subscribeFeaturedStudents(assignments => {
       if (Array.isArray(assignments) && assignments.length > 0) {
         const assignedMap = new Map(assignments.map(a => [a.studentId, a]));
@@ -682,6 +703,7 @@ export default function App() {
     let unsubLanguageCertificates = () => {};
     let unsubUsers = () => {};
     let unsubLogs = () => {};
+    let unsubOlympiadAttempts = () => {};
 
     if (currentUser) {
       unsubStudents = subscribeStudents(setSafeStudents, scope);
@@ -690,6 +712,7 @@ export default function App() {
       unsubAchievements = subscribeAchievements(setSafeAchievements, scope);
       unsubCertificates = subscribeCertificates(setSafeCertificates, scope);
       unsubLanguageCertificates = subscribeLanguageCertificates(setSafeLanguageCertificates, scope);
+      unsubOlympiadAttempts = subscribeOlympiadAttempts(setOlympiadAttempts, scope);
 
       if (currentUser.role === 'admin' || currentUser.role === 'superAdmin') {
         unsubUsers = subscribeUsers(setAllUsers);
@@ -728,6 +751,8 @@ export default function App() {
       unsubAnnouncements();
       unsubClubs();
       unsubClubEnrollments();
+      unsubOlympiadTests();
+      unsubOlympiadAttempts();
       unsubFeatured();
       unsubStudents();
       unsubSupervisors();
@@ -1064,6 +1089,16 @@ export default function App() {
                 announcements={announcements}
                 clubs={clubs}
                 enrollments={clubEnrollments}
+                olympiadTests={olympiadTests}
+                onOpenOnlineOlympiads={() => {
+                  if (currentUser) {
+                    setDashboardInitialTab('olympiads');
+                    setCurrentView('dashboard');
+                  } else {
+                    setAuthInitialTab('login');
+                    setAuthModalOpen(true);
+                  }
+                }}
                 onEnrollInClub={handleEnrollInClub}
                 onUnenrollClub={handleUnenrollClub}
                 isLoading={isAuthLoading}
@@ -1123,6 +1158,9 @@ export default function App() {
                 announcements={announcements}
                 clubs={clubs}
                 enrollments={clubEnrollments}
+                olympiads={olympiadTests}
+                olympiadAttempts={olympiadAttempts}
+                initialTab={dashboardInitialTab as any}
                 onEnrollInClub={handleEnrollInClub}
                 onUnenrollClub={handleUnenrollClub}
                 onNotify={notify}
@@ -1163,6 +1201,9 @@ export default function App() {
                 events={events}
                 clubs={clubs}
                 enrollments={clubEnrollments}
+                olympiads={olympiadTests}
+                olympiadAttempts={olympiadAttempts}
+                initialTab={dashboardInitialTab as any}
                 onNotify={notify}
                 onUpdateCurrentUser={handleUpdateCurrentUser}
                 onOpenStudentProfile={handleOpenStudentProfile}
@@ -1191,6 +1232,9 @@ export default function App() {
                 announcements={announcements}
                 clubs={clubs}
                 enrollments={clubEnrollments}
+                olympiads={olympiadTests}
+                olympiadAttempts={olympiadAttempts}
+                initialTab={dashboardInitialTab as any}
                 auditLogs={auditLogs}
                 onNotify={notify}
                 onRefreshUsers={() => setAllUsers(offlineStore.get('users'))}

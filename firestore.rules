@@ -1,6 +1,46 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOlympiadTest(data) {
+      return data.keys().hasAll(['id', 'title', 'subject', 'mode', 'status', 'durationMinutes', 'questionCount', 'createdAt'])
+        && data.id is string && data.id.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150
+        && data.mode in ['official', 'practice']
+        && data.status in ['Qoralama', 'Faol', 'Yakunlangan']
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 360
+        && data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 500;
+    }
+
+    function isValidOlympiadAttempt(data) {
+      return data.keys().hasAll(['id', 'olympiadId', 'studentId', 'studentName', 'score', 'totalPoints', 'percentage', 'submittedAt'])
+        && data.id is string && data.id.size() <= 150
+        && data.olympiadId is string && data.olympiadId.size() <= 128
+        && data.studentId is string && data.studentId.size() <= 128
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
+        && data.score is number && data.score >= 0
+        && data.totalPoints is number && data.totalPoints >= 0
+        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100;
+    }
+
+    match /olympiadTests/{olympiadId} {
+      allow list: if true;
+      allow get: if isValidId(olympiadId);
+      allow create, update: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
+      allow delete: if isValidId(olympiadId);
+    }
+
+    match /olympiadAttempts/{attemptId} {
+      allow list: if true;
+      allow get: if isValidId(attemptId);
+      allow create, update: if isValidId(attemptId) && isValidOlympiadAttempt(request.resource.data);
+      allow delete: if isValidId(attemptId);
+    }
+
     // Phone+Password role validation and security checks are enforced
     // by backend service logic and data model constraints.
     match /{document=**} {

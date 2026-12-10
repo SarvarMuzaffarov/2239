@@ -14,6 +14,8 @@ import type {
   ClubItem,
   ClubEnrollment,
   TopStudentAssignment,
+  OlympiadTest,
+  OlympiadAttempt,
 } from '../types';
 import { INITIAL_CLUBS_DATA } from '../data/initialClubsData';
 import { normalizePhone } from './crypto';
@@ -31,6 +33,8 @@ interface StoreData {
   auditLogs: AuditLog[];
   clubs: ClubItem[];
   clubEnrollments: ClubEnrollment[];
+  olympiadTests: OlympiadTest[];
+  olympiadAttempts: OlympiadAttempt[];
 }
 
 type CollectionKey = keyof StoreData;
@@ -130,6 +134,8 @@ class OfflineStore {
       auditLogs: ((realSnapshot.auditLogs as any[]) || []).filter(i => !this.permanentlyDeletedIds.has(i?.id)),
       clubs: INITIAL_CLUBS_DATA.filter(i => !this.permanentlyDeletedIds.has(i?.id)),
       clubEnrollments: [],
+      olympiadTests: [],
+      olympiadAttempts: [],
     };
 
     // 2. Asynchronously hydrate from IndexedDB for any newer locally saved items
@@ -177,6 +183,8 @@ class OfflineStore {
       'auditLogs',
       'clubs',
       'clubEnrollments',
+      'olympiadTests',
+      'olympiadAttempts',
     ];
 
     for (const col of collections) {
@@ -476,6 +484,8 @@ class OfflineStore {
       auditLogs: (realSnapshot.auditLogs as any[]) || [],
       clubs: INITIAL_CLUBS_DATA,
       clubEnrollments: [],
+      olympiadTests: [],
+      olympiadAttempts: [],
     };
     for (const key of Object.keys(this.data) as CollectionKey[]) {
       this.persistCollection(key);

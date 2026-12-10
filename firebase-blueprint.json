@@ -232,6 +232,52 @@
         "status": { "type": "string" }
       },
       "required": ["id", "clubId", "studentId", "studentName", "enrolledAt", "status"]
+    },
+    "OlympiadTest": {
+      "title": "OlympiadTest",
+      "description": "Online olimpiada va test musobaqalari konfiguratsiyasi",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "description": { "type": "string" },
+        "mode": { "type": "string", "enum": ["official", "practice"] },
+        "status": { "type": "string", "enum": ["Qoralama", "Faol", "Yakunlangan"] },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "durationMinutes": { "type": "number" },
+        "maxAttempts": { "type": "number" },
+        "passingScorePercent": { "type": "number" },
+        "questionCount": { "type": "number" },
+        "totalPoints": { "type": "number" },
+        "questionsDriveFileId": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "title", "subject", "mode", "status", "durationMinutes", "questionCount", "createdAt"]
+    },
+    "OlympiadAttempt": {
+      "title": "OlympiadAttempt",
+      "description": "Talabalarning online olimpiada test natijalari va nazorat qaydlari",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "olympiadId": { "type": "string" },
+        "olympiadTitle": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "attemptNumber": { "type": "number" },
+        "score": { "type": "number" },
+        "totalPoints": { "type": "number" },
+        "percentage": { "type": "number" },
+        "timeSpentSeconds": { "type": "number" },
+        "tabSwitchCount": { "type": "number" },
+        "flaggedForCheating": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Yakunlangan", "Bekor qilingan"] },
+        "submittedAt": { "type": "string" }
+      },
+      "required": ["id", "olympiadId", "studentId", "studentName", "score", "totalPoints", "percentage", "submittedAt"]
     }
   },
   "firestore": {
@@ -290,6 +336,14 @@
     "/clubEnrollments/{enrollmentId}": {
       "schema": "ClubEnrollment",
       "description": "To'garakka yozilgan talabalar"
+    },
+    "/olympiadTests/{olympiadId}": {
+      "schema": "OlympiadTest",
+      "description": "Online olimpiadalar va testlar"
+    },
+    "/olympiadAttempts/{attemptId}": {
+      "schema": "OlympiadAttempt",
+      "description": "Talabalarning olimpiada test natijalari"
     }
   }
 }

@@ -63,6 +63,12 @@ export const PERMISSION_RESOURCES: ResourceDefinition[] = [
     availableActions: ['view', 'create', 'edit', 'delete', 'approve', 'export'],
   },
   {
+    id: 'olympiads',
+    nameUz: 'Online Olimpiadalar va Testlar',
+    descriptionUz: 'Online test tuzish, olimpiadalarni boshqarish, natija va diplomlar berish',
+    availableActions: ['view', 'create', 'edit', 'delete', 'approve', 'export'],
+  },
+  {
     id: 'announcements',
     nameUz: 'E’lonlar va xabarnomalar',
     descriptionUz: 'Talabalar va rahbarlar uchun e’lonlar chiqarish',
@@ -181,8 +187,8 @@ export function hasPermission(
 
     // Default fallback permissions for admin accounts where permissions object was never configured:
     if (action === 'view') return true;
-    if (['events', 'announcements'].includes(resource)) {
-      if (['view', 'create', 'edit', 'delete', 'export'].includes(action)) return true;
+    if (['events', 'announcements', 'olympiads'].includes(resource)) {
+      if (['view', 'create', 'edit', 'delete', 'approve', 'export'].includes(action)) return true;
     }
     if (['projects', 'startups', 'achievements', 'certificates'].includes(resource)) {
       if (['create', 'edit', 'delete', 'approve', 'export'].includes(action)) return true;

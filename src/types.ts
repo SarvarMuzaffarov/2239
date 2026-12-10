@@ -20,6 +20,7 @@ export type PermissionResource =
   | 'audit_logs'
   | 'trash'
   | 'clubs'
+  | 'olympiads'
   | 'settings';
 
 export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'approve' | 'export';
@@ -420,4 +421,108 @@ export interface ClubEnrollment {
   enrolledAt: string;
   status: 'Faol' | 'Kutilmoqda' | 'Bekor qilingan';
 }
+
+export interface OlympiadQuestion {
+  id: string;
+  text: string;
+  formula?: string;
+  imageUrl?: string;
+  options: string[];
+  correctIndex: number; // Server & Admin only; stripped before sending to students
+  points: number;
+  explanation?: string;
+}
+
+export interface OlympiadPublicQuestion {
+  id: string;
+  text: string;
+  formula?: string;
+  imageUrl?: string;
+  options: Array<{ origIndex: number; text: string }>;
+  points: number;
+}
+
+export interface OlympiadReviewItem {
+  questionId: string;
+  text: string;
+  formula?: string;
+  options: string[];
+  selectedIndex: number | null;
+  correctIndex: number;
+  isCorrect: boolean;
+  pointsEarned: number;
+  maxPoints: number;
+  explanation?: string;
+}
+
+export interface OlympiadTest {
+  id: string;
+  title: string;
+  subject: string;
+  description: string;
+  mode: 'official' | 'practice';
+  status: 'Qoralama' | 'Faol' | 'Yakunlangan';
+  eventId?: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  maxAttempts: number;
+  passingScorePercent: number;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  showResultAfterSubmit: boolean;
+  showCorrectAnswersAfterEnd: boolean;
+  antiCheatEnabled: boolean;
+  maxTabSwitches: number;
+  requireFullscreen: boolean;
+  eligibleDirections?: string[];
+  eligibleCourses?: number[];
+  questionCount: number;
+  totalPoints: number;
+  questionsDriveFileId?: string;
+  questionsDriveUrl?: string;
+  encryptedBank?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+}
+
+export interface OlympiadAttempt {
+  id: string;
+  olympiadId: string;
+  olympiadTitle: string;
+  studentId: string;
+  studentName: string;
+  studentPhone?: string;
+  studentGroup?: string;
+  studentFaculty?: string;
+  studentCourse?: number;
+  supervisorId?: string;
+  attemptNumber: number;
+  startedAt: string;
+  submittedAt: string;
+  timeSpentSeconds: number;
+  score: number;
+  totalPoints: number;
+  percentage: number;
+  correctCount: number;
+  wrongCount: number;
+  unansweredCount: number;
+  tabSwitchCount: number;
+  fullscreenExitCount: number;
+  flaggedForCheating: boolean;
+  cheatingReasons?: string[];
+  status: 'Yakunlangan' | 'Bekor qilingan';
+  answers: Record<string, number>;
+  awardedRank?: number;
+  certificateId?: string;
+  certificateNumber?: string;
+  updatedAt?: string;
+  isDeleted?: boolean;
+}
+
 

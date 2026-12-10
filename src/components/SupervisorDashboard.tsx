@@ -24,6 +24,7 @@ import {
 import { EmptyState } from './EmptyState';
 import { ProfilePhotoUploader } from './ProfilePhotoUploader';
 import { ClubsScheduleView } from './ClubsScheduleView';
+import { OlympiadsSection } from './olympiad/OlympiadsSection';
 import {
   updateSupervisorSelfProfilePhoto,
   updateProjectStatus,
@@ -45,6 +46,8 @@ import type {
   EventItem,
   ClubItem,
   ClubEnrollment,
+  OlympiadTest,
+  OlympiadAttempt,
 } from '../types';
 
 interface Props {
@@ -58,13 +61,16 @@ interface Props {
   events?: EventItem[];
   clubs?: ClubItem[];
   enrollments?: ClubEnrollment[];
+  olympiads?: OlympiadTest[];
+  olympiadAttempts?: OlympiadAttempt[];
+  initialTab?: TabType | null;
   onNotify?: (type: 'success' | 'error' | 'info', msg: string) => void;
   onOpenPdf: (url: string, name?: string, size?: number, title?: string) => void;
   onOpenStudentProfile?: (studentId: string) => void;
   onUpdateCurrentUser?: (updated: UserAccount) => void;
 }
 
-type TabType = 'profile' | 'students' | 'projects' | 'startups' | 'achievements' | 'clubs';
+type TabType = 'profile' | 'students' | 'projects' | 'startups' | 'achievements' | 'olympiads' | 'clubs';
 
 export const SupervisorDashboard: React.FC<Props> = ({
   currentUser,
@@ -77,12 +83,23 @@ export const SupervisorDashboard: React.FC<Props> = ({
   events = [],
   clubs = [],
   enrollments = [],
+  olympiads = [],
+  olympiadAttempts = [],
+  initialTab = null,
   onNotify,
   onOpenPdf,
   onOpenStudentProfile,
   onUpdateCurrentUser,
 }) => {
-  const [activeTab, setActiveTab] = useState<TabType>('students');
+  const [activeTab, setActiveTab] = useState<TabType>(initialTab || 'students');
+
+  React.useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  const publishedOlympiadsCount = olympiads.filter(o => !o.isDeleted && o.status !== 'Qoralama').length;
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [generatingPortfolioStudentId, setGeneratingPortfolioStudentId] = useState<string | null>(null);
   const [portfolioModalStudent, setPortfolioModalStudent] = useState<StudentProfile | null>(null);
@@ -298,6 +315,7 @@ export const SupervisorDashboard: React.FC<Props> = ({
             <option value="projects">📂 Talabalar loyihalari ({myProjects.length})</option>
             <option value="startups">🚀 Startaplar ({myStartups.length})</option>
             <option value="achievements">🏆 Yutuqlar ({myAchievements.length})</option>
+            <option value="olympiads">🎯 Online Olimpiadalar ({publishedOlympiadsCount})</option>
             <option value="clubs">📚 To‘garaklar jadvali ({clubs.length})</option>
             <option value="profile">👤 Profil ma'lumotlarim</option>
           </select>
@@ -311,6 +329,7 @@ export const SupervisorDashboard: React.FC<Props> = ({
           { id: 'projects', label: `Talabalar loyihalari (${myProjects.length})`, icon: FolderGit2 },
           { id: 'startups', label: `Startaplar (${myStartups.length})`, icon: Rocket },
           { id: 'achievements', label: `Yutuqlar (${myAchievements.length})`, icon: Trophy },
+          { id: 'olympiads', label: `Online Olimpiada (${publishedOlympiadsCount})`, icon: GraduationCap },
           { id: 'clubs', label: `To‘garaklar (${clubs.length})`, icon: BookOpen },
           { id: 'profile', label: 'Profil ma\'lumotlarim', icon: User },
         ].map(tab => {
@@ -815,6 +834,21 @@ export const SupervisorDashboard: React.FC<Props> = ({
               <span className="text-sm font-semibold text-slate-900">{myProfile?.department || 'Kafedra belgilanmagan'}</span>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ONLINE OLYMPIADS TAB */}
+      {activeTab === 'olympiads' && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <OlympiadsSection
+            currentUser={currentUser}
+            olympiads={olympiads}
+            attempts={olympiadAttempts}
+            events={events}
+            certificates={certificates}
+            onNotify={(t, m) => onNotify?.(t, m)}
+            onOpenStudentProfile={onOpenStudentProfile}
+          />
         </div>
       )}
 

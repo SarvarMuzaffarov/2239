@@ -42,10 +42,12 @@ import type {
   UserAccount,
   ClubItem,
   ClubEnrollment,
+  OlympiadTest,
 } from '../types';
 import { hasPermission } from '../lib/permissions';
 import { DIRECTIONS, canonicalizeDirection } from '../constants/directions';
 import { getShareUrl, shareToTelegram, copyShareLink } from '../lib/shareUtils';
+import { getOlympiadPhase, formatOlympiadDateTime } from '../lib/olympiadApi';
 import { AutoLinkedText } from './AutoLinkedText';
 import { ClubsScheduleView } from './ClubsScheduleView';
 
@@ -59,11 +61,13 @@ interface Props {
   announcements: Announcement[];
   clubs?: ClubItem[];
   enrollments?: ClubEnrollment[];
+  olympiadTests?: OlympiadTest[];
   isLoading: boolean;
   currentUser: UserAccount | null;
   onOpenLogin: () => void;
   onOpenRegister: () => void;
   onOpenVerifyModal: (certId?: string) => void;
+  onOpenOnlineOlympiads?: () => void;
   onSelectDirection?: (direction: string) => void;
   onOpenEventDetail: (event: EventItem) => void;
   onOpenProjectDetail: (project: ProjectOrStartup) => void;
@@ -85,11 +89,13 @@ export const PublicLandingPage: React.FC<Props> = ({
   announcements,
   clubs = [],
   enrollments = [],
+  olympiadTests = [],
   isLoading,
   currentUser,
   onOpenLogin,
   onOpenRegister,
   onOpenVerifyModal,
+  onOpenOnlineOlympiads,
   onSelectDirection,
   onOpenEventDetail,
   onOpenProjectDetail,
@@ -148,6 +154,15 @@ export const PublicLandingPage: React.FC<Props> = ({
   const olympiadsCount = useMemo(() => {
     return events.filter(e => e.eventType === 'Olimpiada' || (e.title || '').toLowerCase().includes('olimpiada')).length;
   }, [events]);
+
+  const publicOnlineOlympiads = useMemo(() => {
+    return olympiadTests
+      .filter(o => !o.isDeleted && o.status !== 'Qoralama')
+      .sort((a, b) => {
+        const order = { active: 0, upcoming: 1, ended: 2 } as const;
+        return order[getOlympiadPhase(a)] - order[getOlympiadPhase(b)];
+      });
+  }, [olympiadTests]);
 
   // Filtered Events
   const filteredEvents = useMemo(() => {
@@ -935,6 +950,91 @@ export const PublicLandingPage: React.FC<Props> = ({
             <Calendar className="w-8 h-8 text-slate-300 mx-auto mb-2" />
             <p className="text-sm font-semibold">Ushbu holatda tadbirlar mavjud emas</p>
             <p className="text-xs text-slate-400 mt-1">Yangi tadbirlar e'lon qilinganda bu yerda ko‘rinadi</p>
+          </div>
+        )}
+
+        {/* ONLINE OLYMPIADS SHOWCASE */}
+        {publicOnlineOlympiads.length > 0 && (
+          <div id="olimpiadalar" className="bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 rounded-3xl p-5 sm:p-7 text-white shadow-sm border border-slate-800 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-400/15 text-amber-300 border border-amber-400/30 text-[11px] font-bold uppercase tracking-wider mb-2">
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span>Online Test va Olimpiadalar</span>
+                </div>
+                <h4 className="text-lg sm:text-xl font-bold text-white">
+                  Onlayn fan olimpiadalari va bilim sinovlari
+                </h4>
+                <p className="text-xs text-blue-200/80 mt-1">
+                  Tizim orqali test topshiring, avtomatik reytingga kiring va QR-kodli rasmiy diplom oling
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenOnlineOlympiads || onOpenLogin}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors shrink-0 cursor-pointer"
+              >
+                <span>{currentUser ? 'Test tizimiga o‘tish' : 'Kirish va test topshirish'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {publicOnlineOlympiads.slice(0, 6).map(ol => {
+                const phase = getOlympiadPhase(ol);
+                const badgeText =
+                  phase === 'active'
+                    ? 'Hozir davom etmoqda'
+                    : phase === 'upcoming'
+                    ? 'Rejalashtirilgan'
+                    : 'Yakunlangan';
+                const badgeClass =
+                  phase === 'active'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                    : phase === 'upcoming'
+                    ? 'bg-blue-500/20 text-blue-200 border-blue-400/30'
+                    : 'bg-slate-700/60 text-slate-300 border-slate-600';
+
+                return (
+                  <div
+                    key={ol.id}
+                    className="rounded-2xl bg-white/8 border border-white/12 p-4 flex flex-col justify-between gap-3 hover:bg-white/12 transition-colors"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${badgeClass}`}>
+                          {badgeText}
+                        </span>
+                        <span className="text-[11px] font-semibold text-amber-300">
+                          {ol.subject}
+                        </span>
+                      </div>
+                      <h5 className="text-sm font-bold text-white line-clamp-2 leading-snug">
+                        {ol.title}
+                      </h5>
+                      <div className="text-[11px] text-blue-100/80 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          <span>{ol.durationMinutes} daqiqa • {ol.questionCount} ta savol</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+                          <span>{formatOlympiadDateTime(ol.startAt)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={onOpenOnlineOlympiads || onOpenLogin}
+                      className="w-full py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {phase === 'ended' ? 'Natijalarni ko‘rish' : currentUser ? 'Olimpiadaga o‘tish' : 'Kirish va qatnashish'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </section>

@@ -38,6 +38,8 @@ import type {
   TopStudentAssignment,
   ClubItem,
   ClubEnrollment,
+  OlympiadTest,
+  OlympiadAttempt,
 } from '../types';
 import { INITIAL_CLUBS_DATA } from '../data/initialClubsData';
 import {
@@ -4023,6 +4025,288 @@ export async function seedClubsToFirestoreIfEmpty(): Promise<void> {
   } catch (err) {
     console.warn('seedClubsToFirestoreIfEmpty note:', err);
   }
+}
+
+// ============================================================================
+// ONLINE OLYMPIADS & TESTING MODULE (QUOTA-OPTIMIZED & OUTBOX-BACKED)
+// ============================================================================
+
+export function subscribeOlympiadTests(onUpdate: (tests: OlympiadTest[]) => void): Unsubscribe {
+  const unsubLocal = offlineStore.subscribe('olympiadTests', list => {
+    const active = list.filter(t => !t.isDeleted);
+    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    onUpdate(active);
+  });
+
+  let unsubFirestore = () => {};
+  try {
+    const fsQuery = buildUnfilteredDeltaQuery('olympiadTests', 'all');
+    unsubFirestore = onSnapshot(
+      fsQuery,
+      (snapshot: any) => {
+        if (!snapshot.empty) {
+          const list: OlympiadTest[] = [];
+          snapshot.forEach((docSnap: any) => {
+            list.push({ id: docSnap.id, ...docSnap.data() } as OlympiadTest);
+          });
+          offlineStore.syncFromFirestore('olympiadTests', list);
+        }
+        if (!snapshot.metadata?.fromCache) {
+          markDeltaSynced('olympiadTests', 'all');
+        }
+      },
+      error => {
+        handleSubscriptionError('olympiadTests', error);
+      }
+    );
+  } catch (err) {
+    handleSubscriptionError('olympiadTests', err);
+  }
+
+  return () => {
+    unsubLocal();
+    unsubFirestore();
+  };
+}
+
+export function subscribeOlympiadAttempts(
+  onUpdate: (attempts: OlympiadAttempt[]) => void,
+  scope?: SubscriptionScope
+): Unsubscribe {
+  const unsubLocal = offlineStore.subscribe('olympiadAttempts', list => {
+    const active = list.filter(a => !a.isDeleted);
+    active.sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime());
+    onUpdate(active);
+  });
+
+  let unsubFirestore = () => {};
+  try {
+    let fsQuery: any;
+    let deltaKey: string | null = null;
+
+    if (scope?.role === 'student') {
+      if (!scope.studentId) return unsubLocal;
+      fsQuery = query(collection(db, 'olympiadAttempts'), where('studentId', '==', scope.studentId));
+    } else if (scope?.role === 'supervisor') {
+      if (!scope.supervisorId) return unsubLocal;
+      fsQuery = query(collection(db, 'olympiadAttempts'), where('supervisorId', '==', scope.supervisorId));
+    } else if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
+      deltaKey = 'all';
+      fsQuery = buildUnfilteredDeltaQuery('olympiadAttempts', deltaKey);
+    } else {
+      return unsubLocal;
+    }
+
+    unsubFirestore = onSnapshot(
+      fsQuery,
+      (snapshot: any) => {
+        if (!snapshot.empty) {
+          const list: OlympiadAttempt[] = [];
+          snapshot.forEach((docSnap: any) => {
+            list.push({ id: docSnap.id, ...docSnap.data() } as OlympiadAttempt);
+          });
+          offlineStore.syncFromFirestore('olympiadAttempts', list);
+        }
+        if (deltaKey && !snapshot.metadata?.fromCache) {
+          markDeltaSynced('olympiadAttempts', deltaKey);
+        }
+      },
+      error => {
+        handleSubscriptionError('olympiadAttempts', error);
+      }
+    );
+  } catch (err) {
+    handleSubscriptionError('olympiadAttempts', err);
+  }
+
+  return () => {
+    unsubLocal();
+    unsubFirestore();
+  };
+}
+
+export async function getOlympiadLeaderboard(olympiadId: string): Promise<OlympiadAttempt[]> {
+  const sortLeaderboard = (items: OlympiadAttempt[]) => {
+    const bestByStudent = new Map<string, OlympiadAttempt>();
+    for (const a of items) {
+      if (a.isDeleted || a.olympiadId !== olympiadId) continue;
+      const existing = bestByStudent.get(a.studentId);
+      if (!existing) {
+        bestByStudent.set(a.studentId, a);
+      } else if (existing.status === 'Bekor qilingan' && a.status !== 'Bekor qilingan') {
+        bestByStudent.set(a.studentId, a);
+      } else if (
+        a.status !== 'Bekor qilingan' &&
+        (a.score > existing.score || (a.score === existing.score && a.timeSpentSeconds < existing.timeSpentSeconds))
+      ) {
+        bestByStudent.set(a.studentId, a);
+      }
+    }
+
+    return Array.from(bestByStudent.values()).sort((a, b) => {
+      if (a.status === 'Bekor qilingan' && b.status !== 'Bekor qilingan') return 1;
+      if (b.status === 'Bekor qilingan' && a.status !== 'Bekor qilingan') return -1;
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+      return a.timeSpentSeconds - b.timeSpentSeconds;
+    });
+  };
+
+  try {
+    const q = query(
+      collection(db, 'olympiadAttempts'),
+      where('olympiadId', '==', olympiadId),
+      limit(250)
+    );
+    const snap = await withFirestoreTimeout(getDocs(q), 6000);
+    const fetched: OlympiadAttempt[] = [];
+    snap.forEach(d => {
+      fetched.push({ id: d.id, ...d.data() } as OlympiadAttempt);
+    });
+    if (fetched.length > 0) {
+      offlineStore.syncFromFirestore('olympiadAttempts', fetched);
+    }
+    const merged = offlineStore.get('olympiadAttempts').filter(a => a.olympiadId === olympiadId && !a.isDeleted);
+    return sortLeaderboard(merged);
+  } catch (err) {
+    if (!isQuotaOrOfflineError(err)) {
+      console.warn('getOlympiadLeaderboard notice (serving local cache):', err);
+    }
+    const local = offlineStore.get('olympiadAttempts').filter(a => a.olympiadId === olympiadId && !a.isDeleted);
+    return sortLeaderboard(local);
+  }
+}
+
+export async function createOlympiadTest(
+  data: Omit<OlympiadTest, 'id' | 'createdAt' | 'updatedAt'>,
+  actor: { id: string; fullName: string; role: UserRole },
+  explicitId?: string
+): Promise<OlympiadTest> {
+  const ref = explicitId ? doc(db, 'olympiadTests', explicitId) : doc(collection(db, 'olympiadTests'));
+  const nowIso = new Date().toISOString();
+  const payload: OlympiadTest = {
+    ...data,
+    id: ref.id,
+    createdBy: actor.id,
+    createdByName: actor.fullName,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  const cleanPayload = removeUndefinedFields(payload) as OlympiadTest;
+  offlineStore.saveItem('olympiadTests', cleanPayload);
+  await persistSetWithOutbox('olympiadTests', ref.id, cleanPayload, false, 8000);
+
+  await logAuditAction(
+    actor,
+    'Olimpiada testi yaratildi',
+    'olympiads',
+    ref.id,
+    `Yangi online olimpiada: ${payload.title} (${payload.questionCount} savol)`
+  );
+
+  return cleanPayload;
+}
+
+export async function updateOlympiadTest(
+  olympiadId: string,
+  updates: Partial<OlympiadTest>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const existing = offlineStore.getById('olympiadTests', olympiadId) as OlympiadTest | undefined;
+  const nowIso = new Date().toISOString();
+  const merged: OlympiadTest = {
+    ...(existing || ({ id: olympiadId } as OlympiadTest)),
+    ...updates,
+    id: olympiadId,
+    updatedAt: nowIso,
+  };
+  const cleanUpdates = removeUndefinedFields(updates);
+  cleanUpdates.updatedAt = nowIso;
+
+  offlineStore.saveItem('olympiadTests', removeUndefinedFields(merged) as OlympiadTest);
+  await persistSetWithOutbox('olympiadTests', olympiadId, cleanUpdates, true, 8000);
+
+  await logAuditAction(
+    actor,
+    'Olimpiada testi yangilandi',
+    'olympiads',
+    olympiadId,
+    `Olimpiada yangilandi: ${merged.title}`
+  );
+}
+
+export async function deleteOlympiadTest(
+  olympiadId: string,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = offlineStore.getById('olympiadTests', olympiadId) as OlympiadTest | undefined;
+  if (existing) {
+    offlineStore.saveItem('olympiadTests', {
+      ...existing,
+      isDeleted: true,
+      deletedAt: nowIso,
+      deletedBy: actor.id,
+      updatedAt: nowIso,
+    });
+  }
+  await persistSetWithOutbox(
+    'olympiadTests',
+    olympiadId,
+    {
+      isDeleted: true,
+      deletedAt: nowIso,
+      deletedBy: actor.id,
+      updatedAt: nowIso,
+    },
+    true,
+    6000
+  );
+  await logAuditAction(
+    actor,
+    'Olimpiada testi o‘chirildi',
+    'olympiads',
+    olympiadId,
+    `Olimpiada chiqindilar qutisiga ko‘chirildi: ${existing?.title || olympiadId}`
+  );
+}
+
+export async function submitOlympiadAttempt(
+  attemptData: Omit<OlympiadAttempt, 'id' | 'updatedAt'>
+): Promise<OlympiadAttempt> {
+  const safeId = `${attemptData.olympiadId}_${attemptData.studentId}_att${attemptData.attemptNumber}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const nowIso = new Date().toISOString();
+  const payload: OlympiadAttempt = {
+    ...attemptData,
+    id: safeId,
+    updatedAt: nowIso,
+  };
+  const cleanPayload = removeUndefinedFields(payload) as OlympiadAttempt;
+  offlineStore.saveItem('olympiadAttempts', cleanPayload);
+  await persistSetWithOutbox('olympiadAttempts', safeId, cleanPayload, true, 8000);
+  return cleanPayload;
+}
+
+export async function updateOlympiadAttemptAdmin(
+  attemptId: string,
+  updates: Partial<OlympiadAttempt>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = offlineStore.getById('olympiadAttempts', attemptId) as OlympiadAttempt | undefined;
+  if (existing) {
+    offlineStore.saveItem('olympiadAttempts', { ...existing, ...updates, updatedAt: nowIso });
+  }
+  const cleanUpdates = removeUndefinedFields({ ...updates, updatedAt: nowIso });
+  await persistSetWithOutbox('olympiadAttempts', attemptId, cleanUpdates, true, 6000);
+
+  await logAuditAction(
+    actor,
+    'Olimpiada natijasi tahrirlandi',
+    'olympiads',
+    attemptId,
+    `Natija holati/taqdirlash yangilandi: ${existing?.studentName || attemptId}`
+  );
 }
 
 

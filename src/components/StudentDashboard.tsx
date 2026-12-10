@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import { EmptyState } from './EmptyState';
 import { ClubsScheduleView } from './ClubsScheduleView';
+import { OlympiadsSection } from './olympiad/OlympiadsSection';
+import { getOlympiadPhase } from '../lib/olympiadApi';
 import {
   uploadPdfDocument,
   validatePdfFile,
@@ -70,6 +72,8 @@ import type {
   Announcement,
   ClubItem,
   ClubEnrollment,
+  OlympiadTest,
+  OlympiadAttempt,
 } from '../types';
 
 interface Props {
@@ -84,6 +88,9 @@ interface Props {
   announcements: Announcement[];
   clubs?: ClubItem[];
   enrollments?: ClubEnrollment[];
+  olympiads?: OlympiadTest[];
+  olympiadAttempts?: OlympiadAttempt[];
+  initialTab?: TabType | null;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
   onOpenPdf: (url: string, name?: string, size?: number, title?: string) => void;
   onUpdateCurrentUser?: (updated: UserAccount) => void;
@@ -106,6 +113,7 @@ type TabType =
   | 'achievements'
   | 'certificates'
   | 'language-certificates'
+  | 'olympiads'
   | 'clubs'
   | 'events'
   | 'announcements'
@@ -123,6 +131,9 @@ export const StudentDashboard: React.FC<Props> = ({
   announcements = [],
   clubs = [],
   enrollments = [],
+  olympiads = [],
+  olympiadAttempts = [],
+  initialTab = null,
   onNotify,
   onOpenPdf,
   onUpdateCurrentUser,
@@ -130,7 +141,16 @@ export const StudentDashboard: React.FC<Props> = ({
   onEnrollInClub,
   onUnenrollClub,
 }) => {
-  const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [activeTab, setActiveTab] = useState<TabType>(initialTab || 'overview');
+
+  React.useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  const publishedOlympiadsCount = olympiads.filter(o => !o.isDeleted && o.status !== 'Qoralama').length;
+  const activeOlympiadsCount = olympiads.filter(o => !o.isDeleted && getOlympiadPhase(o) === 'active').length;
 
   // Compute effective profile photo across all potential sources
   const effectivePhotoUrl =
@@ -923,6 +943,7 @@ export const StudentDashboard: React.FC<Props> = ({
           >
             <option value="overview">🎓 Bosh sahifa</option>
             <option value="profile">👤 Mening profilim</option>
+            <option value="olympiads">🎯 Online Olimpiadalar ({publishedOlympiadsCount})</option>
             <option value="projects">📂 Loyihalarim ({myProjects.length})</option>
             <option value="startups">🚀 Startaplarim ({myStartups.length})</option>
             <option value="achievements">🏆 Yutuqlarim ({myAchievements.length})</option>
@@ -940,6 +961,7 @@ export const StudentDashboard: React.FC<Props> = ({
         {[
           { id: 'overview', label: 'Bosh sahifa', icon: GraduationCap },
           { id: 'profile', label: 'Mening profilim', icon: User },
+          { id: 'olympiads', label: `Online Olimpiada (${publishedOlympiadsCount})`, icon: Trophy, highlight: activeOlympiadsCount > 0 },
           { id: 'projects', label: `Loyihalarim (${myProjects.length})`, icon: FolderGit2 },
           { id: 'startups', label: `Startaplarim (${myStartups.length})`, icon: Rocket },
           { id: 'achievements', label: `Yutuqlarim (${myAchievements.length})`, icon: Trophy },
@@ -958,6 +980,8 @@ export const StudentDashboard: React.FC<Props> = ({
               className={`min-h-[44px] flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl whitespace-nowrap transition-all ${
                 isActive
                   ? 'bg-blue-900 text-white shadow-xs'
+                  : (tab as any).highlight
+                  ? 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
               }`}
             >
@@ -1929,6 +1953,22 @@ export const StudentDashboard: React.FC<Props> = ({
             studentProfile={studentProfile}
             onEnroll={onEnrollInClub}
             onUnenroll={onUnenrollClub}
+          />
+        </div>
+      )}
+
+      {/* ================= 9.6. ONLINE OLYMPIADS TAB ================= */}
+      {activeTab === 'olympiads' && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <OlympiadsSection
+            currentUser={currentUser}
+            studentProfile={studentProfile}
+            olympiads={olympiads}
+            attempts={olympiadAttempts}
+            events={events}
+            certificates={certificates}
+            onNotify={onNotify}
+            onConfirmModal={onConfirmModal ? (opts => onConfirmModal(opts as any)) : undefined}
           />
         </div>
       )}

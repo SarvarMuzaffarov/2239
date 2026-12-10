@@ -521,3 +521,126 @@ export async function exportLanguageCertificatesToExcel(
   XLSX.writeFile(workbook, `Til_Sertifikatlari_${dateStr}.xlsx`);
 }
 
+export function formatDurationSecondsUz(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${mins} daq ${String(secs).padStart(2, '0')} son`;
+}
+
+/**
+ * Exports ranked Olympiad attempts to Excel (.xlsx)
+ */
+export async function exportOlympiadLeaderboardToExcel(
+  olympiadTitle: string,
+  subject: string,
+  attempts: Array<{
+    studentName: string;
+    studentGroup?: string;
+    studentFaculty?: string;
+    studentCourse?: number;
+    score: number;
+    totalPoints: number;
+    percentage: number;
+    correctCount: number;
+    wrongCount: number;
+    unansweredCount: number;
+    timeSpentSeconds: number;
+    tabSwitchCount: number;
+    flaggedForCheating: boolean;
+    status: string;
+    certificateNumber?: string;
+    submittedAt: string;
+  }>
+): Promise<void> {
+  const rows = attempts.map((a, idx) => ({
+    'O‘rin': a.status === 'Bekor qilingan' ? 'Bekor' : idx + 1,
+    'Talaba F.I.Sh.': a.studentName || '—',
+    'Ta’lim yo‘nalishi': a.studentFaculty ? (canonicalizeDirection(a.studentFaculty) || a.studentFaculty) : '—',
+    'Kurs': a.studentCourse ? `${a.studentCourse}-kurs` : '—',
+    'Guruh': a.studentGroup || '—',
+    'To‘plangan ball': a.score,
+    'Maksimal ball': a.totalPoints,
+    'Natija (%)': `${a.percentage}%`,
+    'To‘g‘ri javoblar': a.correctCount,
+    'Xato javoblar': a.wrongCount,
+    'Javobsiz': a.unansweredCount,
+    'Sarflangan vaqt': formatDurationSecondsUz(a.timeSpentSeconds),
+    'Oyna almashtirishlar': a.tabSwitchCount || 0,
+    'Nazorat holati': a.flaggedForCheating ? 'Shubhali belgi' : a.status,
+    'Sertifikat/Diplom №': a.certificateNumber || '—',
+    'Topshirilgan vaqt': a.submittedAt ? new Date(a.submittedAt).toLocaleString('uz-UZ') : '—',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [
+    { wch: 8 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 22 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Olimpiada_Reytingi');
+  const safeName = (olympiadTitle || subject || 'Olimpiada').replace(/[^a-zA-Z0-9\u0400-\u04FF_-]+/g, '_').slice(0, 40);
+  const dateStr = new Date().toISOString().split('T')[0];
+  XLSX.writeFile(workbook, `${safeName}_Natijalar_${dateStr}.xlsx`);
+}
+
+/**
+ * Downloads a ready-to-fill Excel (.xlsx) template for bulk importing Olympiad questions
+ */
+export function downloadOlympiadQuestionsTemplateExcel(): void {
+  const sampleRows = [
+    {
+      Savol: 'Suv molekulasining kimyoviy formulasi qaysi?',
+      Formula: 'M(H₂O) = 18 g/mol',
+      A: 'H2O',
+      B: 'CO2',
+      C: 'NaCl',
+      D: 'CH4',
+      Togri_javob: 'A',
+      Ball: 2,
+      Izoh: 'Suv ikkita vodorod va bitta kislorod atomidan tashkil topgan.',
+    },
+    {
+      Savol: 'Kvadrat tenglamaning diskriminanti qaysi formula bilan topiladi?',
+      Formula: 'ax² + bx + c = 0',
+      A: 'b² + 4ac',
+      B: 'b² - 4ac',
+      C: '2b - 4ac',
+      D: '4ac - b²',
+      Togri_javob: 'B',
+      Ball: 2,
+      Izoh: 'Standart kvadrat tenglama diskriminanti D = b² - 4ac.',
+    },
+  ];
+  const worksheet = XLSX.utils.json_to_sheet(sampleRows);
+  worksheet['!cols'] = [
+    { wch: 45 },
+    { wch: 22 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 8 },
+    { wch: 40 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Savollar_Shabloni');
+  XLSX.writeFile(workbook, 'Olimpiada_Savollar_Shabloni.xlsx');
+}
+
