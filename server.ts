@@ -543,12 +543,14 @@ async function startServer() {
     explanation?: string;
   }
 
-  const olympiadSecretSeed = (
-    process.env.GOOGLE_DRIVE_SECRET ||
-    process.env.OLYMPIAD_SECRET ||
-    'TKTI_Yangiyer_Iqtidorli_Talabalar_Olympiad_AES_Key_2026'
-  ).trim();
-  const olympiadAesKey = crypto.createHash('sha256').update(olympiadSecretSeed).digest();
+  const DEFAULT_OLYMPIAD_SEED = 'TKTI_Yangiyer_Iqtidorli_Talabalar_Olympiad_AES_Key_2026';
+  const olympiadAesKeys: Buffer[] = Array.from(
+    new Set(
+      [process.env.OLYMPIAD_SECRET, DEFAULT_OLYMPIAD_SEED, process.env.GOOGLE_DRIVE_SECRET]
+        .map(s => String(s || '').trim())
+        .filter(Boolean)
+    )
+  ).map(seed => crypto.createHash('sha256').update(seed).digest());
 
   const olympiadBankCache = new Map<string, { questions: ServerOlympiadQuestion[]; cachedAt: number }>();
 
@@ -563,7 +565,7 @@ async function startServer() {
 
   function sealQuestionBank(questions: ServerOlympiadQuestion[]): string {
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', olympiadAesKey, iv);
+    const cipher = crypto.createCipheriv('aes-256-gcm', olympiadAesKeys[0], iv);
     const plaintext = Buffer.from(JSON.stringify(questions), 'utf8');
     const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     const authTag = cipher.getAuthTag();
@@ -577,11 +579,18 @@ async function startServer() {
       const iv = Buffer.from(parts[0], 'base64');
       const authTag = Buffer.from(parts[1], 'base64');
       const ciphertext = Buffer.from(parts[2], 'base64');
-      const decipher = crypto.createDecipheriv('aes-256-gcm', olympiadAesKey, iv);
-      decipher.setAuthTag(authTag);
-      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-      const parsed = JSON.parse(decrypted);
-      return Array.isArray(parsed) ? parsed : null;
+      for (const key of olympiadAesKeys) {
+        try {
+          const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+          decipher.setAuthTag(authTag);
+          const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+          const parsed = JSON.parse(decrypted);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {
+          // Try next key candidate
+        }
+      }
+      return null;
     } catch {
       return null;
     }

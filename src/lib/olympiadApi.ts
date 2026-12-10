@@ -40,7 +40,94 @@ export interface GradeResponse {
   error?: string;
 }
 
-async function postOlympiadJson<T = any>(url: string, payload: Record<string, any>): Promise<{ resp: Response; data: T | null; isHtml: boolean }> {
+function extractErrorMessage(errVal: unknown, fallback: string): string {
+  if (!errVal) return fallback;
+  if (typeof errVal === 'string') return errVal.trim() || fallback;
+  if (typeof errVal === 'object') {
+    const obj = errVal as Record<string, any>;
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+    if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim();
+  }
+  return fallback;
+}
+
+const CLIENT_COMPAT_AES_SEED = 'TKTI_Yangiyer_Iqtidorli_Talabalar_Olympiad_AES_Key_2026';
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function getCompatAesKey(usage: KeyUsage[]): Promise<CryptoKey | null> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) return null;
+  const seedBytes = new TextEncoder().encode(CLIENT_COMPAT_AES_SEED);
+  const hash = await window.crypto.subtle.digest('SHA-256', seedBytes);
+  return window.crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, usage);
+}
+
+async function sealQuestionsCompat(questions: OlympiadQuestion[]): Promise<string> {
+  const key = await getCompatAesKey(['encrypt']);
+  if (!key) throw new Error('Brauzer shifrlash moduli mavjud emas.');
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(JSON.stringify(questions));
+  const combined = new Uint8Array(
+    await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plaintext)
+  );
+  const ciphertext = combined.slice(0, combined.length - 16);
+  const authTag = combined.slice(combined.length - 16);
+  return `${bytesToBase64(iv)}.${bytesToBase64(authTag)}.${bytesToBase64(ciphertext)}`;
+}
+
+async function unsealQuestionsCompat(sealed?: string): Promise<OlympiadQuestion[] | null> {
+  if (!sealed || typeof sealed !== 'string') return null;
+  try {
+    const parts = sealed.split('.');
+    if (parts.length !== 3) return null;
+    const key = await getCompatAesKey(['decrypt']);
+    if (!key) return null;
+    const iv = base64ToBytes(parts[0]);
+    const authTag = base64ToBytes(parts[1]);
+    const ciphertext = base64ToBytes(parts[2]);
+    const combined = new Uint8Array(ciphertext.length + authTag.length);
+    combined.set(ciphertext, 0);
+    combined.set(authTag, ciphertext.length);
+    const decrypted = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv), tagLength: 128 },
+      key,
+      combined
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(decrypted));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function shuffleLocal<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+async function postOlympiadJson<T = any>(
+  url: string,
+  payload: Record<string, any>
+): Promise<{ resp: Response | null; data: T | null; isHtml: boolean; networkError: boolean }> {
   const exec = async () => {
     const resp = await fetch(url, {
       method: 'POST',
@@ -55,27 +142,35 @@ async function postOlympiadJson<T = any>(url: string, payload: Record<string, an
     const raw = await resp.text();
     const looksLikeHtml = ct.includes('text/html') || raw.trimStart().startsWith('<');
     if (looksLikeHtml) {
-      return { resp, data: null, isHtml: true };
+      return { resp, data: null, isHtml: true, networkError: false };
     }
     try {
       const parsed = JSON.parse(raw) as T;
-      return { resp, data: parsed, isHtml: false };
+      return { resp, data: parsed, isHtml: false, networkError: false };
     } catch {
-      return { resp, data: null, isHtml: false };
+      return { resp, data: null, isHtml: false, networkError: false };
     }
   };
 
-  const first = await exec();
-  if (first.isHtml) {
-    // Warm up session/proxy cookie check once and retry
-    try {
-      await fetch('/api/health', { credentials: 'same-origin' });
-      return await exec();
-    } catch {
-      return first;
+  try {
+    const first = await exec();
+    if (first.isHtml) {
+      try {
+        await fetch('/api/health', { credentials: 'same-origin' });
+        return await exec();
+      } catch {
+        return first;
+      }
     }
+    return first;
+  } catch {
+    return { resp: null, data: null, isHtml: false, networkError: true };
   }
-  return first;
+}
+
+function isRouteUnavailable(attempt: { resp: Response | null; isHtml: boolean; networkError: boolean }): boolean {
+  if (attempt.networkError || attempt.isHtml || !attempt.resp) return true;
+  return attempt.resp.status === 404 || attempt.resp.status === 405;
 }
 
 async function resolveFreshOlympiadBankMeta(
@@ -103,27 +198,40 @@ export async function saveOlympiadQuestionBank(
   title: string,
   questions: OlympiadQuestion[]
 ): Promise<SaveBankResponse> {
-  const { resp, data, isHtml } = await postOlympiadJson<SaveBankResponse>('/api/olympiad/questions/save', {
+  const attempt = await postOlympiadJson<SaveBankResponse>('/api/olympiad/questions/save', {
     olympiadId,
     title,
     questions,
   });
-  if (!resp.ok || !data?.ok) {
-    throw new Error(
-      data?.error ||
-        (isHtml
-          ? 'Server bilan ulanishda vaqtinchalik uzilish yuz berdi. Sahifani yangilab qayta urinib ko‘ring.'
-          : `Savollar bankini saqlashda xatolik yuz berdi (kod: ${resp.status}).`)
-    );
+
+  if (attempt.resp?.ok && attempt.data?.ok) {
+    return attempt.data;
   }
-  return data;
+
+  // Fallback for static hosting without backend route
+  if (isRouteUnavailable(attempt)) {
+    const encryptedBank = await sealQuestionsCompat(questions);
+    const totalPoints = questions.reduce((s, q) => s + (Number(q.points) || 1), 0);
+    return {
+      ok: true,
+      questionCount: questions.length,
+      totalPoints,
+      encryptedBank,
+    };
+  }
+
+  const msg = extractErrorMessage(
+    attempt.data?.error,
+    `Savollar bankini saqlashda xatolik yuz berdi (kod: ${attempt.resp?.status || 'tarmoq'}).`
+  );
+  throw new Error(msg);
 }
 
 export async function fetchOlympiadQuestionsForAdmin(
   olympiad: Pick<OlympiadTest, 'id' | 'questionsDriveFileId' | 'encryptedBank'>
 ): Promise<OlympiadQuestion[]> {
   const meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
-  const { resp, data, isHtml } = await postOlympiadJson<{ ok: boolean; questions?: OlympiadQuestion[]; error?: string }>(
+  const attempt = await postOlympiadJson<{ ok: boolean; questions?: OlympiadQuestion[]; error?: any }>(
     '/api/olympiad/questions/admin',
     {
       olympiadId: meta.id,
@@ -131,15 +239,21 @@ export async function fetchOlympiadQuestionsForAdmin(
       encryptedBank: meta.encryptedBank,
     }
   );
-  if (!resp.ok || !data?.ok || !Array.isArray(data.questions)) {
-    throw new Error(
-      data?.error ||
-        (isHtml
-          ? 'Server javob bermadi. Sahifani yangilab qayta urinib ko‘ring.'
-          : `Savollar bankini yuklab bo‘lmadi (kod: ${resp.status}).`)
-    );
+
+  if (attempt.resp?.ok && attempt.data?.ok && Array.isArray(attempt.data.questions)) {
+    return attempt.data.questions;
   }
-  return data.questions;
+
+  const localUnsealed = await unsealQuestionsCompat(meta.encryptedBank);
+  if (localUnsealed && localUnsealed.length > 0) {
+    return localUnsealed;
+  }
+
+  const msg = extractErrorMessage(
+    attempt.data?.error,
+    `Savollar bankini yuklab bo‘lmadi (kod: ${attempt.resp?.status || 'tarmoq'}).`
+  );
+  throw new Error(msg);
 }
 
 export async function fetchOlympiadQuestionsForStudent(
@@ -158,27 +272,61 @@ export async function fetchOlympiadQuestionsForStudent(
     shuffleOptions: olympiad.shuffleOptions,
   });
 
-  // If 404 or missing bank on cached object, pull freshest olympiad doc from Firestore and retry once
-  if ((!attempt.resp.ok || !attempt.data?.ok) && attempt.resp.status === 404) {
-    meta = await resolveFreshOlympiadBankMeta(olympiad, true);
-    attempt = await postOlympiadJson<TakeQuestionsResponse>('/api/olympiad/questions/take', {
-      olympiadId: meta.id,
-      questionsDriveFileId: meta.questionsDriveFileId,
-      encryptedBank: meta.encryptedBank,
-      shuffleQuestions: olympiad.shuffleQuestions,
-      shuffleOptions: olympiad.shuffleOptions,
-    });
+  if (attempt.resp?.ok && attempt.data?.ok && Array.isArray(attempt.data.questions)) {
+    return attempt.data;
   }
 
-  if (!attempt.resp.ok || !attempt.data?.ok || !Array.isArray(attempt.data.questions)) {
-    throw new Error(
-      attempt.data?.error ||
-        (attempt.isHtml
-          ? 'Serverga ulanishda muammo yuz berdi. Sahifani yangilab qayta urinib ko‘ring.'
-          : `Olimpiada savollarini yuklashda xatolik yuz berdi (kod: ${attempt.resp.status}).`)
-    );
+  // Pull freshest doc from Firestore in case local cache had stale bank metadata
+  if (!meta.encryptedBank || attempt.resp?.status === 404) {
+    const refreshed = await resolveFreshOlympiadBankMeta(olympiad, true);
+    if (refreshed.encryptedBank !== meta.encryptedBank || refreshed.questionsDriveFileId !== meta.questionsDriveFileId) {
+      meta = refreshed;
+      attempt = await postOlympiadJson<TakeQuestionsResponse>('/api/olympiad/questions/take', {
+        olympiadId: meta.id,
+        questionsDriveFileId: meta.questionsDriveFileId,
+        encryptedBank: meta.encryptedBank,
+        shuffleQuestions: olympiad.shuffleQuestions,
+        shuffleOptions: olympiad.shuffleOptions,
+      });
+      if (attempt.resp?.ok && attempt.data?.ok && Array.isArray(attempt.data.questions)) {
+        return attempt.data;
+      }
+    }
   }
-  return attempt.data;
+
+  // Fallback for static deployments if backend API endpoint is absent
+  if (isRouteUnavailable(attempt)) {
+    const localUnsealed = await unsealQuestionsCompat(meta.encryptedBank);
+    if (localUnsealed && localUnsealed.length > 0) {
+      let prepared: OlympiadPublicQuestion[] = localUnsealed.map(q => {
+        const mappedOpts = (Array.isArray(q.options) ? q.options : []).map((text, idx) => ({ origIndex: idx, text }));
+        return {
+          id: q.id,
+          text: q.text,
+          ...(q.formula ? { formula: q.formula } : {}),
+          ...(q.imageUrl ? { imageUrl: q.imageUrl } : {}),
+          points: q.points,
+          options: olympiad.shuffleOptions ? shuffleLocal(mappedOpts) : mappedOpts,
+        };
+      });
+      if (olympiad.shuffleQuestions) {
+        prepared = shuffleLocal(prepared);
+      }
+      const totalPoints = localUnsealed.reduce((sum, q) => sum + (Number(q.points) || 1), 0);
+      return {
+        ok: true,
+        questions: prepared,
+        questionCount: localUnsealed.length,
+        totalPoints,
+      };
+    }
+  }
+
+  const msg = extractErrorMessage(
+    attempt.data?.error,
+    `Olimpiada savollarini yuklashda xatolik yuz berdi (kod: ${attempt.resp?.status || 'tarmoq'}).`
+  );
+  throw new Error(msg);
 }
 
 export async function gradeOlympiadSubmission(
@@ -187,22 +335,78 @@ export async function gradeOlympiadSubmission(
   includeReview: boolean
 ): Promise<GradeResponse> {
   const meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
-  const { resp, data, isHtml } = await postOlympiadJson<GradeResponse>('/api/olympiad/grade', {
+  const attempt = await postOlympiadJson<GradeResponse>('/api/olympiad/grade', {
     olympiadId: meta.id,
     questionsDriveFileId: meta.questionsDriveFileId,
     encryptedBank: meta.encryptedBank,
     answers,
     includeReview,
   });
-  if (!resp.ok || !data?.ok) {
-    throw new Error(
-      data?.error ||
-        (isHtml
-          ? 'Natijani serverda tekshirishda ulanish uzildi. Qayta urinib ko‘ring.'
-          : `Natijani tekshirishda xatolik yuz berdi (kod: ${resp.status}).`)
-    );
+
+  if (attempt.resp?.ok && attempt.data?.ok) {
+    return attempt.data;
   }
-  return data;
+
+  if (isRouteUnavailable(attempt)) {
+    const localUnsealed = await unsealQuestionsCompat(meta.encryptedBank);
+    if (localUnsealed && localUnsealed.length > 0) {
+      let score = 0;
+      let totalPoints = 0;
+      let correctCount = 0;
+      let wrongCount = 0;
+      let unansweredCount = 0;
+
+      const reviewItems: OlympiadReviewItem[] = localUnsealed.map(q => {
+        const pts = Number(q.points) || 1;
+        totalPoints += pts;
+        const rawSel = answers[q.id];
+        const selectedIndex =
+          rawSel !== undefined && rawSel !== null && Number.isInteger(Number(rawSel)) ? Number(rawSel) : null;
+
+        let isCorrect = false;
+        if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= q.options.length) {
+          unansweredCount += 1;
+        } else if (selectedIndex === q.correctIndex) {
+          isCorrect = true;
+          correctCount += 1;
+          score += pts;
+        } else {
+          wrongCount += 1;
+        }
+
+        return {
+          questionId: q.id,
+          text: q.text,
+          ...(q.formula ? { formula: q.formula } : {}),
+          options: q.options,
+          selectedIndex,
+          correctIndex: q.correctIndex,
+          isCorrect,
+          pointsEarned: isCorrect ? pts : 0,
+          maxPoints: pts,
+          ...(q.explanation ? { explanation: q.explanation } : {}),
+        };
+      });
+
+      const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 1000) / 10 : 0;
+      return {
+        ok: true,
+        score,
+        totalPoints,
+        percentage,
+        correctCount,
+        wrongCount,
+        unansweredCount,
+        ...(includeReview ? { reviewItems } : {}),
+      };
+    }
+  }
+
+  const msg = extractErrorMessage(
+    attempt.data?.error,
+    `Natijani tekshirishda xatolik yuz berdi (kod: ${attempt.resp?.status || 'tarmoq'}).`
+  );
+  throw new Error(msg);
 }
 
 export type OlympiadPhase = 'draft' | 'upcoming' | 'active' | 'ended';
