@@ -543,11 +543,12 @@ async function startServer() {
     explanation?: string;
   }
 
-  const runtimeFallbackAesKey = crypto.randomBytes(32);
-  const olympiadSecretSeed = (process.env.GOOGLE_DRIVE_SECRET || process.env.OLYMPIAD_SECRET || '').trim();
-  const olympiadAesKey = olympiadSecretSeed
-    ? crypto.createHash('sha256').update(olympiadSecretSeed).digest()
-    : runtimeFallbackAesKey;
+  const olympiadSecretSeed = (
+    process.env.GOOGLE_DRIVE_SECRET ||
+    process.env.OLYMPIAD_SECRET ||
+    'TKTI_Yangiyer_Iqtidorli_Talabalar_Olympiad_AES_Key_2026'
+  ).trim();
+  const olympiadAesKey = crypto.createHash('sha256').update(olympiadSecretSeed).digest();
 
   const olympiadBankCache = new Map<string, { questions: ServerOlympiadQuestion[]; cachedAt: number }>();
 
@@ -626,13 +627,23 @@ async function startServer() {
       return olympiadBankCache.get(olympiadId)!.questions;
     }
 
+    // 1. Instant local AES-256-GCM decryption (0ms, zero network latency or Drive cold-start risk)
+    if (encryptedBank && typeof encryptedBank === 'string') {
+      const unsealed = unsealQuestionBank(encryptedBank);
+      if (unsealed && unsealed.length > 0) {
+        if (olympiadId) cacheOlympiadBank(olympiadId, unsealed);
+        return unsealed;
+      }
+    }
+
+    // 2. Fallback to Google Drive archive if encryptedBank is absent or was sealed with another key
     if (questionsDriveFileId && /^[a-zA-Z0-9_-]{5,120}$/.test(questionsDriveFileId) && driveScriptUrl) {
       try {
         const url = new URL(driveScriptUrl);
         url.searchParams.set('fileId', questionsDriveFileId);
         if (driveSecret) url.searchParams.set('secret', driveSecret);
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 30000);
+        const timeout = setTimeout(() => controller.abort(), 12000);
         const scriptResp = await fetch(url.toString(), {
           method: 'GET',
           redirect: 'follow',
@@ -652,15 +663,7 @@ async function startServer() {
           }
         }
       } catch (err: any) {
-        console.warn('Olympiad Drive read fallback to sealed bank:', err?.message || err);
-      }
-    }
-
-    if (encryptedBank && typeof encryptedBank === 'string') {
-      const unsealed = unsealQuestionBank(encryptedBank);
-      if (unsealed && unsealed.length > 0) {
-        if (olympiadId) cacheOlympiadBank(olympiadId, unsealed);
-        return unsealed;
+        console.warn('Olympiad Drive read error:', err?.message || err);
       }
     }
 
@@ -745,112 +748,127 @@ async function startServer() {
 
   // Admin: fetch full question bank with correctIndex & explanations for editing
   app.post('/api/olympiad/questions/admin', async (req, res) => {
-    const { olympiadId, questionsDriveFileId, encryptedBank } = req.body || {};
-    const cleanId = String(olympiadId || '').trim();
-    const questions = await resolveOlympiadQuestions(cleanId, questionsDriveFileId, encryptedBank);
-    if (!questions) {
-      return res.status(404).json({ ok: false, error: 'Savollar banki topilmadi.' });
+    try {
+      const { olympiadId, questionsDriveFileId, encryptedBank } = req.body || {};
+      const cleanId = String(olympiadId || '').trim();
+      const questions = await resolveOlympiadQuestions(cleanId, questionsDriveFileId, encryptedBank);
+      if (!questions) {
+        return res.status(404).json({ ok: false, error: 'Savollar banki topilmadi.' });
+      }
+      return res.json({ ok: true, questions });
+    } catch (err: any) {
+      console.error('Olympiad admin questions error:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Savollarni serverdan yuklashda ichki xatolik.' });
     }
-    return res.json({ ok: true, questions });
   });
 
   // Student: fetch stripped questions (NO correctIndex, NO explanation) to take the test
   app.post('/api/olympiad/questions/take', async (req, res) => {
-    const { olympiadId, questionsDriveFileId, encryptedBank, shuffleQuestions, shuffleOptions } = req.body || {};
-    const cleanId = String(olympiadId || '').trim();
-    const questions = await resolveOlympiadQuestions(cleanId, questionsDriveFileId, encryptedBank);
-    if (!questions) {
-      return res.status(404).json({ ok: false, error: 'Ushbu olimpiada uchun test savollari topilmadi.' });
+    try {
+      const { olympiadId, questionsDriveFileId, encryptedBank, shuffleQuestions, shuffleOptions } = req.body || {};
+      const cleanId = String(olympiadId || '').trim();
+      const questions = await resolveOlympiadQuestions(cleanId, questionsDriveFileId, encryptedBank);
+      if (!questions) {
+        return res.status(404).json({ ok: false, error: 'Ushbu olimpiada uchun test savollari topilmadi.' });
+      }
+
+      let prepared = questions.map(q => {
+        const mappedOpts = (Array.isArray(q.options) ? q.options : []).map((text, idx) => ({ origIndex: idx, text }));
+        return {
+          id: q.id,
+          text: q.text,
+          ...(q.formula ? { formula: q.formula } : {}),
+          ...(q.imageUrl ? { imageUrl: q.imageUrl } : {}),
+          points: q.points,
+          options: shuffleOptions ? shuffleArray(mappedOpts) : mappedOpts,
+        };
+      });
+
+      if (shuffleQuestions) {
+        prepared = shuffleArray(prepared);
+      }
+
+      const totalPoints = questions.reduce((sum, q) => sum + q.points, 0);
+      return res.json({
+        ok: true,
+        questions: prepared,
+        questionCount: questions.length,
+        totalPoints,
+      });
+    } catch (err: any) {
+      console.error('Olympiad student questions error:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Savollarni tayyorlashda server xatoligi yuz berdi.' });
     }
-
-    let prepared = questions.map(q => {
-      const mappedOpts = q.options.map((text, idx) => ({ origIndex: idx, text }));
-      return {
-        id: q.id,
-        text: q.text,
-        ...(q.formula ? { formula: q.formula } : {}),
-        ...(q.imageUrl ? { imageUrl: q.imageUrl } : {}),
-        points: q.points,
-        options: shuffleOptions ? shuffleArray(mappedOpts) : mappedOpts,
-      };
-    });
-
-    if (shuffleQuestions) {
-      prepared = shuffleArray(prepared);
-    }
-
-    const totalPoints = questions.reduce((sum, q) => sum + q.points, 0);
-    return res.json({
-      ok: true,
-      questions: prepared,
-      questionCount: questions.length,
-      totalPoints,
-    });
   });
 
   // Server-side grading & optional review breakdown
   app.post('/api/olympiad/grade', async (req, res) => {
-    const { olympiadId, questionsDriveFileId, encryptedBank, answers, includeReview } = req.body || {};
-    const cleanId = String(olympiadId || '').trim();
-    const questions = await resolveOlympiadQuestions(cleanId, questionsDriveFileId, encryptedBank);
-    if (!questions) {
-      return res.status(404).json({ ok: false, error: 'Baholash uchun savollar banki topilmadi.' });
-    }
-
-    const safeAnswers: Record<string, number> =
-      answers && typeof answers === 'object' && !Array.isArray(answers) ? answers : {};
-
-    let score = 0;
-    let totalPoints = 0;
-    let correctCount = 0;
-    let wrongCount = 0;
-    let unansweredCount = 0;
-
-    const reviewItems = questions.map(q => {
-      totalPoints += q.points;
-      const rawSelected = safeAnswers[q.id];
-      const selectedIndex =
-        rawSelected !== undefined && rawSelected !== null && Number.isInteger(Number(rawSelected))
-          ? Number(rawSelected)
-          : null;
-
-      let isCorrect = false;
-      if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= q.options.length) {
-        unansweredCount += 1;
-      } else if (selectedIndex === q.correctIndex) {
-        isCorrect = true;
-        correctCount += 1;
-        score += q.points;
-      } else {
-        wrongCount += 1;
+    try {
+      const { olympiadId, questionsDriveFileId, encryptedBank, answers, includeReview } = req.body || {};
+      const cleanId = String(olympiadId || '').trim();
+      const questions = await resolveOlympiadQuestions(cleanId, questionsDriveFileId, encryptedBank);
+      if (!questions) {
+        return res.status(404).json({ ok: false, error: 'Baholash uchun savollar banki topilmadi.' });
       }
 
-      return {
-        questionId: q.id,
-        text: q.text,
-        ...(q.formula ? { formula: q.formula } : {}),
-        options: q.options,
-        selectedIndex,
-        correctIndex: q.correctIndex,
-        isCorrect,
-        pointsEarned: isCorrect ? q.points : 0,
-        maxPoints: q.points,
-        ...(q.explanation ? { explanation: q.explanation } : {}),
-      };
-    });
+      const safeAnswers: Record<string, number> =
+        answers && typeof answers === 'object' && !Array.isArray(answers) ? answers : {};
 
-    const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 1000) / 10 : 0;
+      let score = 0;
+      let totalPoints = 0;
+      let correctCount = 0;
+      let wrongCount = 0;
+      let unansweredCount = 0;
 
-    return res.json({
-      ok: true,
-      score,
-      totalPoints,
-      percentage,
-      correctCount,
-      wrongCount,
-      unansweredCount,
-      ...(includeReview ? { reviewItems } : {}),
-    });
+      const reviewItems = questions.map(q => {
+        totalPoints += q.points;
+        const rawSelected = safeAnswers[q.id];
+        const selectedIndex =
+          rawSelected !== undefined && rawSelected !== null && Number.isInteger(Number(rawSelected))
+            ? Number(rawSelected)
+            : null;
+
+        let isCorrect = false;
+        if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= q.options.length) {
+          unansweredCount += 1;
+        } else if (selectedIndex === q.correctIndex) {
+          isCorrect = true;
+          correctCount += 1;
+          score += q.points;
+        } else {
+          wrongCount += 1;
+        }
+
+        return {
+          questionId: q.id,
+          text: q.text,
+          ...(q.formula ? { formula: q.formula } : {}),
+          options: q.options,
+          selectedIndex,
+          correctIndex: q.correctIndex,
+          isCorrect,
+          pointsEarned: isCorrect ? q.points : 0,
+          maxPoints: q.points,
+          ...(q.explanation ? { explanation: q.explanation } : {}),
+        };
+      });
+
+      const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 1000) / 10 : 0;
+
+      return res.json({
+        ok: true,
+        score,
+        totalPoints,
+        percentage,
+        correctCount,
+        wrongCount,
+        unansweredCount,
+        ...(includeReview ? { reviewItems } : {}),
+      });
+    } catch (err: any) {
+      console.error('Olympiad grading error:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Natijani hisoblashda server xatoligi yuz berdi.' });
+    }
   });
 
   // Initialize server-side Gemini client if API key is present

@@ -84,6 +84,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
 
   const [stage, setStage] = useState<'briefing' | 'running' | 'submitted'>('briefing');
   const [isLoadingQuestions, setIsLoadingQuestions] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [questions, setQuestions] = useState<OlympiadPublicQuestion[]>([]);
@@ -116,6 +117,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
     if (!isOpen || !olympiad) return;
     submittingLockRef.current = false;
     setAntiCheatWarning(null);
+    setLoadError(null);
     setCurrentIdx(0);
 
     if (initialReviewAttempt) {
@@ -393,10 +395,13 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
 
   const handleStartExam = async () => {
     setIsLoadingQuestions(true);
+    setLoadError(null);
     try {
       const res = await fetchOlympiadQuestionsForStudent(olympiad);
       if (!res.questions || res.questions.length === 0) {
-        onNotify('error', 'Ushbu olimpiada uchun savollar topilmadi.');
+        const msg = 'Ushbu olimpiada uchun savollar topilmadi.';
+        setLoadError(msg);
+        onNotify('error', msg);
         return;
       }
 
@@ -416,7 +421,9 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
       setCurrentIdx(0);
       setStage('running');
     } catch (err: any) {
-      onNotify('error', err?.message || 'Testni boshlashda xatolik yuz berdi.');
+      const msg = err?.message || 'Testni boshlashda xatolik yuz berdi.';
+      setLoadError(msg);
+      onNotify('error', msg);
     } finally {
       setIsLoadingQuestions(false);
     }
@@ -589,6 +596,16 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
                 </li>
               </ul>
             </div>
+
+            {loadError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-800">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <div className="space-y-1">
+                  <p className="font-bold text-rose-900">Testni yuklab bo‘lmadi</p>
+                  <p>{loadError}</p>
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
               <button
