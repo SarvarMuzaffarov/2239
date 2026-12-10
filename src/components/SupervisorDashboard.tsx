@@ -64,6 +64,8 @@ interface Props {
   olympiads?: OlympiadTest[];
   olympiadAttempts?: OlympiadAttempt[];
   initialTab?: TabType | null;
+  focusedOlympiadId?: string | null;
+  onClearFocusedOlympiad?: () => void;
   onNotify?: (type: 'success' | 'error' | 'info', msg: string) => void;
   onOpenPdf: (url: string, name?: string, size?: number, title?: string) => void;
   onOpenStudentProfile?: (studentId: string) => void;
@@ -86,6 +88,8 @@ export const SupervisorDashboard: React.FC<Props> = ({
   olympiads = [],
   olympiadAttempts = [],
   initialTab = null,
+  focusedOlympiadId = null,
+  onClearFocusedOlympiad,
   onNotify,
   onOpenPdf,
   onOpenStudentProfile,
@@ -98,6 +102,12 @@ export const SupervisorDashboard: React.FC<Props> = ({
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  React.useEffect(() => {
+    if (focusedOlympiadId) {
+      setActiveTab('olympiads');
+    }
+  }, [focusedOlympiadId]);
 
   const publishedOlympiadsCount = olympiads.filter(o => !o.isDeleted && o.status !== 'Qoralama').length;
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
@@ -846,6 +856,8 @@ export const SupervisorDashboard: React.FC<Props> = ({
             attempts={olympiadAttempts}
             events={events}
             certificates={certificates}
+            focusedOlympiadId={focusedOlympiadId}
+            onClearFocusedOlympiad={onClearFocusedOlympiad}
             onNotify={(t, m) => onNotify?.(t, m)}
             onOpenStudentProfile={onOpenStudentProfile}
           />

@@ -7,6 +7,7 @@ import { DirectionDetailView } from './components/DirectionDetailView';
 import { PublicEventModal } from './components/PublicEventModal';
 import { PublicProjectModal } from './components/PublicProjectModal';
 import { PublicAnnouncementModal } from './components/PublicAnnouncementModal';
+import { PublicOlympiadModal } from './components/PublicOlympiadModal';
 import { NotificationToast } from './components/NotificationToast';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PdfViewerModal } from './components/PdfViewerModal';
@@ -129,6 +130,9 @@ export default function App() {
   const [selectedPublicEvent, setSelectedPublicEvent] = useState<EventItem | null>(null);
   const [selectedPublicProject, setSelectedPublicProject] = useState<ProjectOrStartup | null>(null);
   const [selectedPublicAnnouncement, setSelectedPublicAnnouncement] = useState<Announcement | null>(null);
+  const [selectedPublicOlympiad, setSelectedPublicOlympiad] = useState<OlympiadTest | null>(null);
+  const [pendingOlympiadId, setPendingOlympiadId] = useState<string | null>(null);
+  const [focusedOlympiadId, setFocusedOlympiadId] = useState<string | null>(null);
   const [isAiChatOpen, setIsAiChatOpen] = useState<boolean>(false);
 
   const [confirmModalOptions, setConfirmModalOptions] = useState<{
@@ -233,6 +237,51 @@ export default function App() {
     ) {
       history.replaceState(null, '', window.location.pathname + window.location.search);
     }
+  };
+
+  const clearOlympiadDeepLinkFromUrl = () => {
+    const h = window.location.hash || '';
+    const p = window.location.pathname || '';
+    const s = window.location.search || '';
+    let nextPath = p;
+    let nextSearch = s;
+    let changed = false;
+
+    if (p.startsWith('/olympiad/') || p.startsWith('/olimpiada/') || p.startsWith('/test/')) {
+      nextPath = '/';
+      changed = true;
+    }
+    if (s.includes('olympiad=') || s.includes('olimpiada=') || s.includes('test=')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('olympiad');
+      url.searchParams.delete('olimpiada');
+      url.searchParams.delete('test');
+      nextSearch = url.search;
+      changed = true;
+    }
+    const cleanHash =
+      h.startsWith('#olympiad/') ||
+      h.startsWith('#olympiads/') ||
+      h.startsWith('#olimpiada/') ||
+      h.startsWith('#test/')
+        ? ''
+        : h;
+    if (cleanHash !== h) changed = true;
+
+    if (changed) {
+      history.replaceState(null, '', nextPath + nextSearch + cleanHash);
+    }
+  };
+
+  const handleOpenPublicOlympiad = (ol: OlympiadTest) => {
+    setSelectedPublicOlympiad(ol);
+    window.location.hash = `#olympiad/${encodeURIComponent(ol.id)}`;
+  };
+
+  const handleClosePublicOlympiad = () => {
+    setSelectedPublicOlympiad(null);
+    setPendingOlympiadId(null);
+    clearOlympiadDeepLinkFromUrl();
   };
 
   const handleSelectDirection = (dir: string) => {
@@ -390,6 +439,49 @@ export default function App() {
         return;
       }
 
+      // 6.5. Olympiad direct links: #olympiad/id, #olimpiada/id, #test/id, /olympiad/id, ?olympiad=id
+      const olyQuery = searchParams.get('olympiad') || searchParams.get('olimpiada') || searchParams.get('test');
+      let targetOlyId: string | null = null;
+      if (olyQuery) {
+        targetOlyId = decodeURIComponent(olyQuery.trim());
+      } else if (hash.startsWith('#olympiad/')) {
+        targetOlyId = decodeURIComponent(hash.replace('#olympiad/', '').trim());
+      } else if (hash.startsWith('#olympiads/')) {
+        targetOlyId = decodeURIComponent(hash.replace('#olympiads/', '').trim());
+      } else if (hash.startsWith('#olimpiada/')) {
+        targetOlyId = decodeURIComponent(hash.replace('#olimpiada/', '').trim());
+      } else if (hash.startsWith('#test/')) {
+        targetOlyId = decodeURIComponent(hash.replace('#test/', '').trim());
+      } else if (pathname.startsWith('/olympiad/')) {
+        targetOlyId = decodeURIComponent(pathname.replace('/olympiad/', '').trim());
+      } else if (pathname.startsWith('/olimpiada/')) {
+        targetOlyId = decodeURIComponent(pathname.replace('/olimpiada/', '').trim());
+      } else if (pathname.startsWith('/test/')) {
+        targetOlyId = decodeURIComponent(pathname.replace('/test/', '').trim());
+      }
+
+      if (targetOlyId) {
+        const sessionUser = currentUser || getCurrentUserSession();
+        const isAdminSession = sessionUser?.role === 'admin' || sessionUser?.role === 'superAdmin';
+        const foundOly = olympiadTests.find(
+          o => o.id === targetOlyId && !o.isDeleted && (isAdminSession || o.status !== 'Qoralama')
+        );
+        if (foundOly) {
+          if (sessionUser) {
+            setSelectedPublicOlympiad(null);
+            setPendingOlympiadId(null);
+            setDashboardInitialTab('olympiads');
+            setFocusedOlympiadId(foundOly.id);
+            setCurrentView('dashboard');
+            clearOlympiadDeepLinkFromUrl();
+          } else {
+            setSelectedPublicOlympiad(foundOly);
+            setPendingOlympiadId(foundOly.id);
+          }
+          return;
+        }
+      }
+
       // 7. Auth and Dashboard anchors
       if (hash === '#login') {
         setAuthInitialTab('login');
@@ -469,7 +561,7 @@ export default function App() {
       window.removeEventListener('hashchange', handleRouteCheck);
       window.removeEventListener('popstate', handleRouteCheck);
     };
-  }, [events, announcements, projects]);
+  }, [events, announcements, projects, olympiadTests]);
 
   // Initial session & superAdmin check
   useEffect(() => {
@@ -773,6 +865,13 @@ export default function App() {
   const handleAuthSuccess = (user: UserAccount) => {
     setCurrentUser(user);
     setAuthModalOpen(false);
+    if (pendingOlympiadId) {
+      setDashboardInitialTab('olympiads');
+      setFocusedOlympiadId(pendingOlympiadId);
+      setPendingOlympiadId(null);
+      setSelectedPublicOlympiad(null);
+      clearOlympiadDeepLinkFromUrl();
+    }
     setCurrentView('dashboard');
     notify('success', `Xush kelibsiz, ${user.fullName}!`);
   };
@@ -966,6 +1065,7 @@ export default function App() {
         supervisors={supervisors}
         onClose={() => {
           setAuthModalOpen(false);
+          setPendingOlympiadId(null);
           if (window.location.hash === '#login' || window.location.hash === '#register') {
             window.location.hash = '';
           }
@@ -1008,6 +1108,38 @@ export default function App() {
         isOpen={!!selectedPublicAnnouncement}
         announcement={selectedPublicAnnouncement}
         onClose={handleCloseAnnouncement}
+        onNotify={notify}
+      />
+
+      <PublicOlympiadModal
+        isOpen={!!selectedPublicOlympiad}
+        olympiad={selectedPublicOlympiad}
+        currentUser={currentUser}
+        studentProfile={currentStudentProfile}
+        onClose={handleClosePublicOlympiad}
+        onOpenLogin={() => {
+          if (selectedPublicOlympiad) {
+            setPendingOlympiadId(selectedPublicOlympiad.id);
+          }
+          setSelectedPublicOlympiad(null);
+          setAuthInitialTab('login');
+          setAuthModalOpen(true);
+        }}
+        onOpenRegister={() => {
+          if (selectedPublicOlympiad) {
+            setPendingOlympiadId(selectedPublicOlympiad.id);
+          }
+          setSelectedPublicOlympiad(null);
+          setAuthInitialTab('register');
+          setAuthModalOpen(true);
+        }}
+        onOpenInDashboard={ol => {
+          setSelectedPublicOlympiad(null);
+          clearOlympiadDeepLinkFromUrl();
+          setDashboardInitialTab('olympiads');
+          setFocusedOlympiadId(ol.id);
+          setCurrentView('dashboard');
+        }}
         onNotify={notify}
       />
 
@@ -1090,6 +1222,7 @@ export default function App() {
                 clubs={clubs}
                 enrollments={clubEnrollments}
                 olympiadTests={olympiadTests}
+                onOpenOlympiadDetail={handleOpenPublicOlympiad}
                 onOpenOnlineOlympiads={() => {
                   if (currentUser) {
                     setDashboardInitialTab('olympiads');
@@ -1161,6 +1294,8 @@ export default function App() {
                 olympiads={olympiadTests}
                 olympiadAttempts={olympiadAttempts}
                 initialTab={dashboardInitialTab as any}
+                focusedOlympiadId={focusedOlympiadId}
+                onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
                 onEnrollInClub={handleEnrollInClub}
                 onUnenrollClub={handleUnenrollClub}
                 onNotify={notify}
@@ -1204,6 +1339,8 @@ export default function App() {
                 olympiads={olympiadTests}
                 olympiadAttempts={olympiadAttempts}
                 initialTab={dashboardInitialTab as any}
+                focusedOlympiadId={focusedOlympiadId}
+                onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
                 onNotify={notify}
                 onUpdateCurrentUser={handleUpdateCurrentUser}
                 onOpenStudentProfile={handleOpenStudentProfile}
@@ -1235,6 +1372,8 @@ export default function App() {
                 olympiads={olympiadTests}
                 olympiadAttempts={olympiadAttempts}
                 initialTab={dashboardInitialTab as any}
+                focusedOlympiadId={focusedOlympiadId}
+                onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
                 auditLogs={auditLogs}
                 onNotify={notify}
                 onRefreshUsers={() => setAllUsers(offlineStore.get('users'))}

@@ -165,6 +165,8 @@ interface Props {
   olympiads?: OlympiadTest[];
   olympiadAttempts?: OlympiadAttempt[];
   initialTab?: TabType | null;
+  focusedOlympiadId?: string | null;
+  onClearFocusedOlympiad?: () => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
   onOpenPdf: (url: string, name?: string, size?: number, title?: string) => void;
   onConfirmModal: (options: {
@@ -212,6 +214,8 @@ export const AdminDashboard: React.FC<Props> = ({
   olympiads = [],
   olympiadAttempts = [],
   initialTab = null,
+  focusedOlympiadId = null,
+  onClearFocusedOlympiad,
   onNotify,
   onOpenPdf,
   onConfirmModal,
@@ -306,6 +310,12 @@ export const AdminDashboard: React.FC<Props> = ({
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    if (focusedOlympiadId && canViewOlympiads) {
+      setActiveTab('olympiads');
+    }
+  }, [focusedOlympiadId, canViewOlympiads]);
 
   // Synchronize activeTab if permissions change and active tab is no longer permitted
   useEffect(() => {
@@ -5272,6 +5282,8 @@ export const AdminDashboard: React.FC<Props> = ({
             attempts={olympiadAttempts}
             events={events}
             certificates={certificates}
+            focusedOlympiadId={focusedOlympiadId}
+            onClearFocusedOlympiad={onClearFocusedOlympiad}
             onNotify={onNotify}
             onConfirmModal={onConfirmModal}
             onOpenStudentProfile={onOpenStudentProfile}

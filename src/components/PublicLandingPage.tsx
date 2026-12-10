@@ -46,7 +46,7 @@ import type {
 } from '../types';
 import { hasPermission } from '../lib/permissions';
 import { DIRECTIONS, canonicalizeDirection } from '../constants/directions';
-import { getShareUrl, shareToTelegram, copyShareLink } from '../lib/shareUtils';
+import { getShareUrl, shareToTelegram, copyShareLink, shareOlympiadToTelegram } from '../lib/shareUtils';
 import { getOlympiadPhase, formatOlympiadDateTime } from '../lib/olympiadApi';
 import { AutoLinkedText } from './AutoLinkedText';
 import { ClubsScheduleView } from './ClubsScheduleView';
@@ -68,6 +68,7 @@ interface Props {
   onOpenRegister: () => void;
   onOpenVerifyModal: (certId?: string) => void;
   onOpenOnlineOlympiads?: () => void;
+  onOpenOlympiadDetail?: (olympiad: OlympiadTest) => void;
   onSelectDirection?: (direction: string) => void;
   onOpenEventDetail: (event: EventItem) => void;
   onOpenProjectDetail: (project: ProjectOrStartup) => void;
@@ -96,6 +97,7 @@ export const PublicLandingPage: React.FC<Props> = ({
   onOpenRegister,
   onOpenVerifyModal,
   onOpenOnlineOlympiads,
+  onOpenOlympiadDetail,
   onSelectDirection,
   onOpenEventDetail,
   onOpenProjectDetail,
@@ -969,14 +971,24 @@ export const PublicLandingPage: React.FC<Props> = ({
                   Tizim orqali test topshiring, avtomatik reytingga kiring va QR-kodli rasmiy diplom oling
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onOpenOnlineOlympiads || onOpenLogin}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors shrink-0 cursor-pointer"
-              >
-                <span>{currentUser ? 'Test tizimiga o‘tish' : 'Kirish va test topshirish'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={e => handleCopy(e, 'section', 'olimpiadalar', 'Online olimpiadalar bo‘limi')}
+                  className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 transition-colors cursor-pointer"
+                  title="Online olimpiadalar bo‘limi havolasini nusxalash"
+                >
+                  <Share2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenOnlineOlympiads || onOpenLogin}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors shrink-0 cursor-pointer"
+                >
+                  <span>{currentUser ? 'Test tizimiga o‘tish' : 'Kirish va test topshirish'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -994,6 +1006,8 @@ export const PublicLandingPage: React.FC<Props> = ({
                     : phase === 'upcoming'
                     ? 'bg-blue-500/20 text-blue-200 border-blue-400/30'
                     : 'bg-slate-700/60 text-slate-300 border-slate-600';
+                const isCopied = copiedId === ol.id;
+                const olShareUrl = getShareUrl('olympiad', ol.id);
 
                 return (
                   <div
@@ -1005,11 +1019,14 @@ export const PublicLandingPage: React.FC<Props> = ({
                         <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${badgeClass}`}>
                           {badgeText}
                         </span>
-                        <span className="text-[11px] font-semibold text-amber-300">
+                        <span className="text-[11px] font-semibold text-amber-300 truncate">
                           {ol.subject}
                         </span>
                       </div>
-                      <h5 className="text-sm font-bold text-white line-clamp-2 leading-snug">
+                      <h5
+                        onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
+                        className="text-sm font-bold text-white hover:text-amber-300 transition-colors line-clamp-2 leading-snug cursor-pointer"
+                      >
                         {ol.title}
                       </h5>
                       <div className="text-[11px] text-blue-100/80 space-y-1">
@@ -1024,13 +1041,44 @@ export const PublicLandingPage: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={onOpenOnlineOlympiads || onOpenLogin}
-                      className="w-full py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      {phase === 'ended' ? 'Natijalarni ko‘rish' : currentUser ? 'Olimpiadaga o‘tish' : 'Kirish va qatnashish'}
-                    </button>
+                    <div className="space-y-2 pt-2 border-t border-white/10">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={e => handleCopy(e, 'olympiad', ol.id, ol.title)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                            isCopied
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                              : 'bg-white/10 hover:bg-white/20 text-blue-100 border-white/15'
+                          }`}
+                          title="Olimpiada havolasini nusxalash"
+                        >
+                          {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{isCopied ? 'Nusxalandi' : 'Havola'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            shareOlympiadToTelegram(ol, olShareUrl);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border border-sky-400/30 flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Telegramda ulashish"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Telegram</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
+                        className="w-full py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        {phase === 'ended' ? 'Natija va ma’lumotlar' : currentUser ? 'Olimpiadaga o‘tish' : 'Batafsil va qatnashish'}
+                      </button>
+                    </div>
                   </div>
                 );
               })}

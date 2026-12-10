@@ -15,9 +15,20 @@ import {
   FileSpreadsheet,
   AlertCircle,
   Save,
+  Share2,
+  Copy,
+  Check,
+  Send,
+  FileText,
 } from 'lucide-react';
 import { OFFICIAL_DIRECTIONS } from '../../constants/directions';
 import { downloadOlympiadQuestionsTemplateExcel } from '../../lib/excelExport';
+import {
+  getShareUrl,
+  copyShareLink,
+  buildOlympiadTelegramPost,
+  shareOlympiadToTelegram,
+} from '../../lib/shareUtils';
 import {
   saveOlympiadQuestionBank,
   fetchOlympiadQuestionsForAdmin,
@@ -109,7 +120,12 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
   const [eligibleCourses, setEligibleCourses] = useState<number[]>([]);
   const [eligibleDirections, setEligibleDirections] = useState<string[]>([]);
 
-  // Questions state
+  // Questions & share state
+  const [draftOlympiadId, setDraftOlympiadId] = useState<string>(
+    () => `oly_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
+  const [copiedTelegramPost, setCopiedTelegramPost] = useState(false);
   const [questions, setQuestions] = useState<OlympiadQuestion[]>([createEmptyQuestion(1)]);
   const [isLoadingBank, setIsLoadingBank] = useState(false);
   const [bankLoadError, setBankLoadError] = useState<string | null>(null);
@@ -169,6 +185,7 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
 
       loadExistingBank(editingOlympiad);
     } else {
+      setDraftOlympiadId(`oly_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
       setTitle('');
       setSubject('Kimyo muhandisligi');
       setCustomSubject('');
@@ -193,6 +210,8 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       setQuestions([createEmptyQuestion(1)]);
       setIsLoadingBank(false);
     }
+    setCopiedShareLink(false);
+    setCopiedTelegramPost(false);
   }, [isOpen, editingOlympiad]);
 
   if (!isOpen) return null;
@@ -419,7 +438,7 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
 
     setIsSaving(true);
     try {
-      const targetId = editingOlympiad?.id || `oly_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const targetId = editingOlympiad?.id || draftOlympiadId;
       const bankResult = await saveOlympiadQuestionBank(targetId, cleanTitle, cleanedQuestions);
 
       const startIso = startTime ? new Date(startTime).toISOString() : new Date().toISOString();
@@ -877,6 +896,106 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
                     })}
                   </div>
                 </div>
+
+                {/* Telegram Channel & Direct Link Box */}
+                {(() => {
+                  const previewId = editingOlympiad?.id || draftOlympiadId;
+                  const shareUrl = getShareUrl('olympiad', previewId);
+                  const previewOlympiad = {
+                    id: previewId,
+                    title: title.trim() || 'Online fan olimpiadasi',
+                    subject: subject === 'Boshqa fan' ? customSubject.trim() || 'Fan olimpiadasi' : subject,
+                    description: description.trim(),
+                    mode,
+                    startTime: startTime ? new Date(startTime).toISOString() : new Date().toISOString(),
+                    endTime: endTime ? new Date(endTime).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
+                    durationMinutes: Math.max(5, Number(durationMinutes) || 45),
+                    questionCount: validQuestionsCount || questions.length,
+                    totalPoints: totalPointsPreview,
+                    passingScorePercent: Math.max(10, Math.min(100, Number(passingScorePercent) || 60)),
+                    eligibleCourses,
+                    eligibleDirections,
+                  };
+
+                  return (
+                    <div className="p-4 rounded-xl border border-sky-200 bg-sky-50/60 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-sky-950">
+                          <Share2 className="w-4 h-4 text-sky-700" />
+                          <span>Telegram kanalga ulashish havolasi</span>
+                        </div>
+                        {status === 'Qoralama' && (
+                          <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md">
+                            Talabalar kirishi uchun holatni «Faol» qiling
+                          </span>
+                        )}
+                      </div>
+
+                      <div
+                        className="px-3 py-2 bg-white rounded-lg border border-slate-200 text-[11px] font-mono text-slate-600 truncate select-all"
+                        title={shareUrl}
+                      >
+                        {shareUrl}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyShareLink(shareUrl);
+                            if (ok) {
+                              setCopiedShareLink(true);
+                              onNotify('success', 'Olimpiada havolasi nusxalandi!');
+                              setTimeout(() => setCopiedShareLink(false), 2500);
+                            } else {
+                              onNotify('error', 'Havolani nusxalashda xatolik.');
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            copiedShareLink
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {copiedShareLink ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedShareLink ? 'Nusxalandi!' : 'Havolani nusxalash'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const postText = buildOlympiadTelegramPost(previewOlympiad, shareUrl);
+                            const ok = await copyShareLink(postText);
+                            if (ok) {
+                              setCopiedTelegramPost(true);
+                              onNotify('success', 'Telegram kanali uchun tayyor post va havola nusxalandi!');
+                              setTimeout(() => setCopiedTelegramPost(false), 2500);
+                            } else {
+                              onNotify('error', 'Postni nusxalashda xatolik.');
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            copiedTelegramPost
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-white hover:bg-slate-50 text-blue-900 border-blue-200'
+                          }`}
+                        >
+                          {copiedTelegramPost ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <FileText className="w-3.5 h-3.5" />}
+                          <span>{copiedTelegramPost ? 'Post nusxalandi!' : 'Telegram postini nusxalash'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => shareOlympiadToTelegram(previewOlympiad, shareUrl)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-600 text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Telegramda ulashish</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           ) : (

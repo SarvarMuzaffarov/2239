@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Trophy,
   Plus,
@@ -13,6 +13,10 @@ import {
   CheckCircle2,
   Eye,
   Lock,
+  Copy,
+  Check,
+  Send,
+  Share2,
 } from 'lucide-react';
 import { EmptyState } from '../EmptyState';
 import { OlympiadManagerModal } from './OlympiadManagerModal';
@@ -24,6 +28,12 @@ import {
   formatOlympiadDateTime,
   extractErrorMessage,
 } from '../../lib/olympiadApi';
+import {
+  getShareUrl,
+  copyShareLink,
+  buildOlympiadTelegramPost,
+  shareOlympiadToTelegram,
+} from '../../lib/shareUtils';
 import {
   deleteOlympiadTest,
   updateOlympiadTest,
@@ -45,6 +55,8 @@ interface OlympiadsSectionProps {
   attempts: OlympiadAttempt[];
   events: EventItem[];
   certificates: CertificateItem[];
+  focusedOlympiadId?: string | null;
+  onClearFocusedOlympiad?: () => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
   onConfirmModal?: (options: {
     title: string;
@@ -63,6 +75,8 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
   attempts = [],
   events = [],
   certificates = [],
+  focusedOlympiadId = null,
+  onClearFocusedOlympiad,
   onNotify,
   onConfirmModal,
   onOpenStudentProfile,
@@ -77,6 +91,9 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'upcoming' | 'ended' | 'practice'>('all');
+  const [highlightedOlympiadId, setHighlightedOlympiadId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
 
   // Modals state
   const [managerOpen, setManagerOpen] = useState(false);
@@ -86,6 +103,60 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
   const [examReviewAttempt, setExamReviewAttempt] = useState<OlympiadAttempt | null>(null);
 
   const [leaderboardOlympiad, setLeaderboardOlympiad] = useState<OlympiadTest | null>(null);
+
+  // Deep-link handler: auto-focus or auto-open target Olympiad when opened via #olympiad/{id}
+  useEffect(() => {
+    if (!focusedOlympiadId) return;
+    const target = olympiads.find(
+      o => o.id === focusedOlympiadId && !o.isDeleted && (isAdminRole || o.status !== 'Qoralama')
+    );
+    if (!target) {
+      if (olympiads.length > 0) {
+        onNotify('info', 'Havoladagi olimpiada topilmadi yoki hali faollashtirilmagan.');
+        onClearFocusedOlympiad?.();
+      }
+      return;
+    }
+
+    setSearchQuery('');
+    setStatusFilter('all');
+    setHighlightedOlympiadId(target.id);
+
+    setTimeout(() => {
+      const cardEl = document.getElementById(`olympiad-card-${target.id}`);
+      if (cardEl) {
+        cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+
+    if (isStudent) {
+      const phase = getOlympiadPhase(target);
+      const myAtts = attempts.filter(
+        a => a.olympiadId === target.id && (a.studentId === studentId || a.studentId === currentUser.id)
+      );
+      const bestAtt = [...myAtts].sort((a, b) => b.score - a.score)[0] || null;
+      const canRetake = myAtts.length < (target.maxAttempts || 1);
+      const eligibility = isStudentEligibleForOlympiad(target, studentProfile);
+
+      if (phase === 'active' && eligibility.eligible && canRetake) {
+        setExamReviewAttempt(null);
+        setExamOlympiad(target);
+      } else if (bestAtt && (!canRetake || phase === 'ended')) {
+        setExamReviewAttempt(bestAtt);
+        setExamOlympiad(target);
+      } else if (!eligibility.eligible) {
+        onNotify('info', eligibility.reason || 'Siz ushbu olimpiada mezonlariga mos emassiz.');
+      } else if (phase === 'upcoming') {
+        onNotify('info', `«${target.title}» tez orada boshlanadi (${formatOlympiadDateTime(target.startTime)}).`);
+      } else if (phase === 'ended') {
+        onNotify('info', `«${target.title}» olimpiadasi yakunlangan.`);
+      }
+    }
+
+    onClearFocusedOlympiad?.();
+    const timer = setTimeout(() => setHighlightedOlympiadId(null), 4000);
+    return () => clearTimeout(timer);
+  }, [focusedOlympiadId, olympiads, isAdminRole, isStudent, studentId, currentUser.id]);
 
   // Visible tests (students & supervisors do not see 'Qoralama' drafts)
   const visibleOlympiads = useMemo(() => {
@@ -293,10 +364,20 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
 
             const olyAllAttemptsCount = attempts.filter(a => a.olympiadId === oly.id).length;
 
+            const isHighlighted = highlightedOlympiadId === oly.id;
+            const shareUrl = getShareUrl('olympiad', oly.id);
+            const isCopied = copiedId === oly.id;
+            const isPostCopied = copiedPostId === oly.id;
+
             return (
               <div
                 key={oly.id}
-                className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4 hover:border-slate-300 transition-colors"
+                id={`olympiad-card-${oly.id}`}
+                className={`bg-white rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-all ${
+                  isHighlighted
+                    ? 'border-blue-900 ring-2 ring-blue-900/20 shadow-md'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
               >
                 <div className="space-y-3">
                   {/* Quiet Metadata Header */}
@@ -372,6 +453,75 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
                   {isAdminRole && (
                     <div className="text-xs text-slate-500 tabular-nums">
                       Topshirilgan urinishlar: <strong className="text-slate-800">{olyAllAttemptsCount} ta</strong>
+                    </div>
+                  )}
+
+                  {/* Direct Link & Telegram Share Row */}
+                  {oly.status !== 'Qoralama' && (
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 font-medium">
+                        <Share2 className="w-3 h-3 text-slate-400" />
+                        <span>Telegramda ulashish:</span>
+                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyShareLink(shareUrl);
+                            if (ok) {
+                              setCopiedId(oly.id);
+                              onNotify('success', `«${oly.title}» havolasi nusxalandi!`);
+                              setTimeout(() => setCopiedId(null), 2500);
+                            } else {
+                              onNotify('error', 'Havolani nusxalashda xatolik.');
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                            isCopied
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                          }`}
+                          title="To‘g‘ridan-to‘g‘ri test havolasini nusxalash"
+                        >
+                          {isCopied ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                          <span>{isCopied ? 'Nusxalandi' : 'Havola'}</span>
+                        </button>
+
+                        {isAdminRole && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await copyShareLink(buildOlympiadTelegramPost(oly, shareUrl));
+                              if (ok) {
+                                setCopiedPostId(oly.id);
+                                onNotify('success', 'Telegram kanal uchun tayyor post va havola nusxalandi!');
+                                setTimeout(() => setCopiedPostId(null), 2500);
+                              } else {
+                                onNotify('error', 'Postni nusxalashda xatolik.');
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                              isPostCopied
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-blue-50/70 hover:bg-blue-100 text-blue-900 border-blue-200'
+                            }`}
+                            title="Telegram kanalga qo‘yish uchun tayyor e'lon matnini nusxalash"
+                          >
+                            {isPostCopied ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                            <span>{isPostCopied ? 'Post olindi' : 'Post matni'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => shareOlympiadToTelegram(oly, shareUrl)}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Telegram kanal yoki guruhga yuborish"
+                        >
+                          <Send className="w-3 h-3 text-sky-600" />
+                          <span>Telegram</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
