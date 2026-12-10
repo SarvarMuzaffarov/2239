@@ -1,8 +1,85 @@
-import {
-  setCorsHeaders,
-  normalizeQuestionsPayload,
-  sealQuestionBank,
-} from '../_lib';
+import crypto from 'crypto';
+
+interface ServerOlympiadQuestion {
+  id: string;
+  text: string;
+  formula?: string;
+  imageUrl?: string;
+  options: string[];
+  correctIndex: number;
+  points: number;
+  explanation?: string;
+}
+
+const DEFAULT_AES_SEED = 'TKTI_Yangiyer_Iqtidorli_Talabalar_Olympiad_AES_Key_2026';
+
+function getPrimaryAesKey(): Buffer {
+  const seed = String(process.env.OLYMPIAD_SECRET || DEFAULT_AES_SEED).trim() || DEFAULT_AES_SEED;
+  return crypto.createHash('sha256').update(seed).digest();
+}
+
+function setCorsHeaders(res: any) {
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
+  );
+}
+
+function parseBody(req: any): Record<string, any> {
+  if (!req?.body) return {};
+  if (typeof req.body === 'string') {
+    try {
+      return JSON.parse(req.body);
+    } catch {
+      return {};
+    }
+  }
+  return typeof req.body === 'object' ? req.body : {};
+}
+
+function normalizeQuestionsPayload(raw: any[]): ServerOlympiadQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const normalized: ServerOlympiadQuestion[] = [];
+  for (let i = 0; i < raw.length && i < 500; i++) {
+    const q = raw[i];
+    if (!q || typeof q !== 'object') continue;
+    const text = String(q.text || '').trim();
+    const options = Array.isArray(q.options)
+      ? q.options.map((o: any) => String(o ?? '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+    if (!text || options.length < 2) continue;
+    const rawCorrect = Number.isInteger(Number(q.correctIndex)) ? Number(q.correctIndex) : 0;
+    const correctIndex = Math.max(0, Math.min(options.length - 1, rawCorrect));
+    const rawPoints = Number(q.points);
+    const points = Number.isFinite(rawPoints) && rawPoints > 0 ? Math.min(100, rawPoints) : 1;
+    normalized.push({
+      id: typeof q.id === 'string' && q.id.trim() ? q.id.trim().slice(0, 80) : `q_${i + 1}`,
+      text,
+      ...(typeof q.formula === 'string' && q.formula.trim() ? { formula: q.formula.trim().slice(0, 1000) } : {}),
+      ...(typeof q.imageUrl === 'string' && q.imageUrl.trim() ? { imageUrl: q.imageUrl.trim().slice(0, 2000) } : {}),
+      options,
+      correctIndex,
+      points,
+      ...(typeof q.explanation === 'string' && q.explanation.trim()
+        ? { explanation: q.explanation.trim().slice(0, 2000) }
+        : {}),
+    });
+  }
+  return normalized;
+}
+
+function sealQuestionBank(questions: ServerOlympiadQuestion[]): string {
+  const key = getPrimaryAesKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(questions), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('base64')}.${authTag.toString('base64')}.${encrypted.toString('base64')}`;
+}
 
 export default async function handler(req: any, res: any) {
   setCorsHeaders(res);
@@ -12,9 +89,9 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const { olympiadId, title, questions } = req.body || {};
+    const { olympiadId, title, questions } = parseBody(req);
     const cleanId = String(olympiadId || '').trim();
-    if (!cleanId || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    if (!cleanId || !/^[a-zA-Z0-9_-]{3,160}$/.test(cleanId)) {
       return res.status(400).json({ ok: false, error: 'Noto‘g‘ri olimpiada identifikatori.' });
     }
 
@@ -77,7 +154,7 @@ export default async function handler(req: any, res: any) {
       driveUrl,
       encryptedBank,
     });
-  } catch (err: any) {
+  } catch {
     return res.status(500).json({ ok: false, error: 'Savollarni saqlashda server xatoligi yuz berdi.' });
   }
 }

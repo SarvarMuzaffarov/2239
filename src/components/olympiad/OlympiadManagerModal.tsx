@@ -150,8 +150,12 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
         .then(qs => {
           setQuestions(qs.length > 0 ? qs : [createEmptyQuestion(1)]);
         })
-        .catch(() => {
+        .catch((err: any) => {
           setQuestions([createEmptyQuestion(1)]);
+          onNotify(
+            'error',
+            err?.message || 'Oldingi savollar bankini yuklab bo‘lmadi. Savollarni qayta kiriting yoki AI Studio orqali saqlang.'
+          );
         })
         .finally(() => setIsLoadingBank(false));
     } else {

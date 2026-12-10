@@ -170,7 +170,7 @@ async function postOlympiadJson<T = any>(
 
 function isRouteUnavailable(attempt: { resp: Response | null; isHtml: boolean; networkError: boolean }): boolean {
   if (attempt.networkError || attempt.isHtml || !attempt.resp) return true;
-  return attempt.resp.status === 404 || attempt.resp.status === 405;
+  return attempt.resp.status === 404 || attempt.resp.status === 405 || attempt.resp.status >= 500;
 }
 
 async function resolveFreshOlympiadBankMeta(
