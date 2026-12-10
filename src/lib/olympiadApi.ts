@@ -40,7 +40,7 @@ export interface GradeResponse {
   error?: string;
 }
 
-function extractErrorMessage(errVal: unknown, fallback: string): string {
+export function extractErrorMessage(errVal: unknown, fallback: string): string {
   if (!errVal) return fallback;
   if (typeof errVal === 'string') return errVal.trim() || fallback;
   if (typeof errVal === 'object') {
@@ -230,8 +230,8 @@ export async function saveOlympiadQuestionBank(
 export async function fetchOlympiadQuestionsForAdmin(
   olympiad: Pick<OlympiadTest, 'id' | 'questionsDriveFileId' | 'encryptedBank'>
 ): Promise<OlympiadQuestion[]> {
-  const meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
-  const attempt = await postOlympiadJson<{ ok: boolean; questions?: OlympiadQuestion[]; error?: any }>(
+  let meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
+  let attempt = await postOlympiadJson<{ ok: boolean; questions?: OlympiadQuestion[]; error?: any }>(
     '/api/olympiad/questions/admin',
     {
       olympiadId: meta.id,
@@ -244,9 +244,28 @@ export async function fetchOlympiadQuestionsForAdmin(
     return attempt.data.questions;
   }
 
-  const localUnsealed = await unsealQuestionsCompat(meta.encryptedBank);
-  if (localUnsealed && localUnsealed.length > 0) {
-    return localUnsealed;
+  // Refresh from Firestore in case local cache had stale bank metadata
+  const refreshed = await resolveFreshOlympiadBankMeta(olympiad, true);
+  if (refreshed.encryptedBank !== meta.encryptedBank || refreshed.questionsDriveFileId !== meta.questionsDriveFileId) {
+    meta = refreshed;
+    attempt = await postOlympiadJson<{ ok: boolean; questions?: OlympiadQuestion[]; error?: any }>(
+      '/api/olympiad/questions/admin',
+      {
+        olympiadId: meta.id,
+        questionsDriveFileId: meta.questionsDriveFileId,
+        encryptedBank: meta.encryptedBank,
+      }
+    );
+    if (attempt.resp?.ok && attempt.data?.ok && Array.isArray(attempt.data.questions)) {
+      return attempt.data.questions;
+    }
+  }
+
+  if (isRouteUnavailable(attempt)) {
+    const localUnsealed = await unsealQuestionsCompat(meta.encryptedBank);
+    if (localUnsealed && localUnsealed.length > 0) {
+      return localUnsealed;
+    }
   }
 
   const msg = extractErrorMessage(
@@ -334,8 +353,8 @@ export async function gradeOlympiadSubmission(
   answers: Record<string, number>,
   includeReview: boolean
 ): Promise<GradeResponse> {
-  const meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
-  const attempt = await postOlympiadJson<GradeResponse>('/api/olympiad/grade', {
+  let meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
+  let attempt = await postOlympiadJson<GradeResponse>('/api/olympiad/grade', {
     olympiadId: meta.id,
     questionsDriveFileId: meta.questionsDriveFileId,
     encryptedBank: meta.encryptedBank,
@@ -345,6 +364,21 @@ export async function gradeOlympiadSubmission(
 
   if (attempt.resp?.ok && attempt.data?.ok) {
     return attempt.data;
+  }
+
+  const refreshed = await resolveFreshOlympiadBankMeta(olympiad, true);
+  if (refreshed.encryptedBank !== meta.encryptedBank || refreshed.questionsDriveFileId !== meta.questionsDriveFileId) {
+    meta = refreshed;
+    attempt = await postOlympiadJson<GradeResponse>('/api/olympiad/grade', {
+      olympiadId: meta.id,
+      questionsDriveFileId: meta.questionsDriveFileId,
+      encryptedBank: meta.encryptedBank,
+      answers,
+      includeReview,
+    });
+    if (attempt.resp?.ok && attempt.data?.ok) {
+      return attempt.data;
+    }
   }
 
   if (isRouteUnavailable(attempt)) {

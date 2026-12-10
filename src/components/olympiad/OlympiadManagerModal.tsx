@@ -21,6 +21,7 @@ import { downloadOlympiadQuestionsTemplateExcel } from '../../lib/excelExport';
 import {
   saveOlympiadQuestionBank,
   fetchOlympiadQuestionsForAdmin,
+  extractErrorMessage,
 } from '../../lib/olympiadApi';
 import {
   createOlympiadTest,
@@ -111,11 +112,32 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
   // Questions state
   const [questions, setQuestions] = useState<OlympiadQuestion[]>([createEmptyQuestion(1)]);
   const [isLoadingBank, setIsLoadingBank] = useState(false);
+  const [bankLoadError, setBankLoadError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  const loadExistingBank = (oly: OlympiadTest) => {
+    setIsLoadingBank(true);
+    setBankLoadError(null);
+    fetchOlympiadQuestionsForAdmin(oly)
+      .then(qs => {
+        setQuestions(qs.length > 0 ? qs : [createEmptyQuestion(1)]);
+      })
+      .catch((err: any) => {
+        const msg = extractErrorMessage(
+          err,
+          'Oldingi savollar bankini yuklab bo‘lmadi. Qayta urinib ko‘ring yoki savollarni tekshiring.'
+        );
+        setBankLoadError(msg);
+        setQuestions([createEmptyQuestion(1)]);
+        onNotify('error', msg);
+      })
+      .finally(() => setIsLoadingBank(false));
+  };
 
   useEffect(() => {
     if (!isOpen) return;
     setStepTab('settings');
+    setBankLoadError(null);
 
     if (editingOlympiad) {
       setTitle(editingOlympiad.title || '');
@@ -145,19 +167,7 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       setEligibleCourses(editingOlympiad.eligibleCourses || []);
       setEligibleDirections(editingOlympiad.eligibleDirections || []);
 
-      setIsLoadingBank(true);
-      fetchOlympiadQuestionsForAdmin(editingOlympiad)
-        .then(qs => {
-          setQuestions(qs.length > 0 ? qs : [createEmptyQuestion(1)]);
-        })
-        .catch((err: any) => {
-          setQuestions([createEmptyQuestion(1)]);
-          onNotify(
-            'error',
-            err?.message || 'Oldingi savollar bankini yuklab bo‘lmadi. Savollarni qayta kiriting yoki AI Studio orqali saqlang.'
-          );
-        })
-        .finally(() => setIsLoadingBank(false));
+      loadExistingBank(editingOlympiad);
     } else {
       setTitle('');
       setSubject('Kimyo muhandisligi');
@@ -289,30 +299,43 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
         if (!qText) return;
 
         const opts = [
-          String(row.A || row.a || row['Variant A'] || '').trim(),
-          String(row.B || row.b || row['Variant B'] || '').trim(),
-          String(row.C || row.c || row['Variant C'] || '').trim(),
-          String(row.D || row.d || row['Variant D'] || '').trim(),
+          String(row.A ?? row.a ?? row['Variant A'] ?? '').trim(),
+          String(row.B ?? row.b ?? row['Variant B'] ?? '').trim(),
+          String(row.C ?? row.c ?? row['Variant C'] ?? '').trim(),
+          String(row.D ?? row.d ?? row['Variant D'] ?? '').trim(),
+          String(row.E ?? row.e ?? row['Variant E'] ?? '').trim(),
+          String(row.F ?? row.f ?? row['Variant F'] ?? '').trim(),
         ].filter(Boolean);
 
         if (opts.length < 2) return;
 
-        const rawAns = String(row.Togri_javob || row["To'g'ri javob"] || row.Javob || row.Correct || 'A')
+        const rawAns = String(
+          row.Togri_javob ??
+            row['To‘g‘ri javob'] ??
+            row["To'g'ri javob"] ??
+            row['Togri javob'] ??
+            row.Javob ??
+            row.Correct ??
+            'A'
+        )
           .trim()
           .toUpperCase();
-        const letterMap: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
+        const letterMap: Record<string, number> = {
+          A: 0, B: 1, C: 2, D: 3, E: 4, F: 5,
+          '1': 0, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5,
+        };
         let correctIdx = letterMap[rawAns] ?? 0;
         if (correctIdx >= opts.length) correctIdx = 0;
 
-        const pts = Number(row.Ball || row.ball || row.Points || 2);
+        const pts = Number(row.Ball ?? row.ball ?? row.Points ?? 2);
         imported.push({
           id: `imp_${Date.now()}_${idx}`,
           text: qText,
-          formula: String(row.Formula || row.formula || '').trim() || undefined,
+          formula: String(row.Formula ?? row.formula ?? '').trim() || undefined,
           options: opts,
           correctIndex: correctIdx,
           points: Number.isFinite(pts) && pts > 0 ? pts : 2,
-          explanation: String(row.Izoh || row.izoh || row.Explanation || '').trim() || undefined,
+          explanation: String(row.Izoh ?? row.izoh ?? row.Explanation ?? '').trim() || undefined,
         });
       });
 
@@ -324,9 +347,10 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       const hasOnlyEmptyFirst =
         questions.length === 1 && !questions[0].text.trim() && questions[0].options.every(o => !o.trim());
       setQuestions(hasOnlyEmptyFirst ? imported : [...questions, ...imported]);
+      setBankLoadError(null);
       onNotify('success', `Excel’dan ${imported.length} ta savol muvaffaqiyatli yuklandi!`);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Excel faylini o‘qishda xatolik.');
+      onNotify('error', extractErrorMessage(err, 'Excel faylini o‘qishda xatolik.'));
     }
   };
 
@@ -343,11 +367,37 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       onNotify('error', 'Iltimos, fan nomini kiriting.');
       return;
     }
+    if (startTime && endTime && Date.parse(endTime) <= Date.parse(startTime)) {
+      setStepTab('settings');
+      onNotify('error', 'Tugash vaqti boshlanish vaqtidan keyin bo‘lishi kerak.');
+      return;
+    }
+    if (bankLoadError) {
+      setStepTab('questions');
+      onNotify('error', 'Oldingi savollar yuklanmadi — avval «Qayta yuklash» bosing yoki xabarni yoping.');
+      return;
+    }
+
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      if (!q.text.trim()) continue;
+      const markedOpt = (q.options[q.correctIndex] || '').trim();
+      if (!markedOpt) {
+        setStepTab('questions');
+        onNotify('error', `${i + 1}-savolda to‘g‘ri javob sifatida bo‘sh variant belgilangan!`);
+        return;
+      }
+    }
 
     const cleanedQuestions: OlympiadQuestion[] = questions
       .map((q, idx) => {
-        const cleanOpts = q.options.map(o => o.trim()).filter(Boolean);
-        const safeCorrect = Math.max(0, Math.min(cleanOpts.length - 1, q.correctIndex));
+        const nonEmptyWithIdx = q.options
+          .map((o, oIdx) => ({ text: o.trim(), oIdx }))
+          .filter(item => item.text.length > 0);
+        const cleanOpts = nonEmptyWithIdx.map(item => item.text);
+        const mappedCorrect = nonEmptyWithIdx.findIndex(item => item.oIdx === q.correctIndex);
+        const safeCorrect =
+          mappedCorrect >= 0 ? mappedCorrect : Math.max(0, Math.min(cleanOpts.length - 1, q.correctIndex));
         return {
           id: q.id || `q_${idx + 1}`,
           text: q.text.trim(),
@@ -429,7 +479,7 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
 
       onClose();
     } catch (err: any) {
-      onNotify('error', err?.message || 'Olimpiadani saqlashda xatolik yuz berdi.');
+      onNotify('error', extractErrorMessage(err, 'Olimpiadani saqlashda xatolik yuz berdi.'));
     } finally {
       setIsSaving(false);
     }
@@ -868,6 +918,31 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {bankLoadError && editingOlympiad && (
+                <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-rose-900">
+                  <div>
+                    <p className="font-bold">Oldingi savollar bankini yuklab bo‘lmadi</p>
+                    <p className="text-rose-800 mt-0.5">{bankLoadError}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => loadExistingBank(editingOlympiad)}
+                      className="px-3 py-1.5 bg-white border border-rose-300 rounded-lg font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                    >
+                      Qayta yuklash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBankLoadError(null)}
+                      className="px-3 py-1.5 bg-rose-800 text-white rounded-lg font-semibold hover:bg-rose-900 cursor-pointer"
+                    >
+                      Yangi savollar yozaman
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {isLoadingBank ? (
                 <div className="py-12 flex flex-col items-center justify-center text-slate-500">

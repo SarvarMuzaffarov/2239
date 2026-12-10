@@ -16,7 +16,9 @@ import {
   getOlympiadLeaderboard,
   createOfficialCertificatesBatch,
   updateOlympiadAttemptAdmin,
+  updateOlympiadAttemptsCertificateBatch,
 } from '../../services/firestoreService';
+import { extractErrorMessage } from '../../lib/olympiadApi';
 import {
   exportOlympiadLeaderboardToExcel,
   formatDurationSecondsUz,
@@ -51,6 +53,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
 
   const [attempts, setAttempts] = useState<OlympiadAttempt[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [isIssuingCerts, setIsIssuingCerts] = useState(false);
@@ -59,11 +62,13 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
 
   const loadRanking = async (olympiadId: string) => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const list = await getOlympiadLeaderboard(olympiadId);
       setAttempts(list);
-    } catch {
+    } catch (err: any) {
       setAttempts([]);
+      setLoadError(extractErrorMessage(err, 'Reyting ma’lumotlarini yuklab bo‘lmadi.'));
     } finally {
       setIsLoading(false);
     }
@@ -103,7 +108,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
       await exportOlympiadLeaderboardToExcel(olympiad.title, olympiad.subject, attempts);
       onNotify('success', 'Olimpiada reytingi Excel faylga yuklandi!');
     } catch (err: any) {
-      onNotify('error', err?.message || 'Excel eksportida xatolik.');
+      onNotify('error', extractErrorMessage(err, 'Excel eksportida xatolik.'));
     } finally {
       setIsExporting(false);
     }
@@ -125,7 +130,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
     }> = [];
 
     validRanked.forEach((att, idx) => {
-      if (att.certificateId) return;
+      if (att.certificateId || att.score <= 0) return;
       const rank = idx + 1;
       if (rank <= 3) {
         const roman = rank === 1 ? 'I' : rank === 2 ? 'II' : 'III';
@@ -179,7 +184,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
     if (itemsToCreate.length === 0) {
       onNotify(
         'info',
-        `Top 3 g‘oliblar allaqachon taqdirlangan yoki ${olympiad.passingScorePercent}% o‘tish balidan yuqori ishtirokchi yo‘q.`
+        `Top 3 g‘oliblar allaqachon taqdirlangan yoki ${olympiad.passingScorePercent}% o‘tish balidan yuqori (0 balldan ko‘p) ishtirokchi yo‘q.`
       );
       return;
     }
@@ -192,24 +197,20 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
         currentUser.fullName
       );
 
-      for (let i = 0; i < created.length; i++) {
-        const cert = created[i];
-        const meta = itemsToCreate[i];
-        await updateOlympiadAttemptAdmin(
-          meta.attempt.id,
-          {
-            certificateId: cert.id,
-            certificateNumber: cert.certificateNumber,
-            ...(meta.rank ? { awardedRank: meta.rank } : {}),
-          },
-          { id: currentUser.id, fullName: currentUser.fullName, role: currentUser.role }
-        );
-      }
+      await updateOlympiadAttemptsCertificateBatch(
+        created.map((cert, i) => ({
+          attemptId: itemsToCreate[i].attempt.id,
+          certificateId: cert.id,
+          certificateNumber: cert.certificateNumber,
+          ...(itemsToCreate[i].rank ? { awardedRank: itemsToCreate[i].rank } : {}),
+        })),
+        { id: currentUser.id, fullName: currentUser.fullName, role: currentUser.role }
+      );
 
       onNotify('success', `${created.length} ta rasmiy QR-kodli diplom/sertifikat muvaffaqiyatli berildi!`);
       await loadRanking(olympiad.id);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Sertifikatlarni chiqarishda xatolik.');
+      onNotify('error', extractErrorMessage(err, 'Sertifikatlarni chiqarishda xatolik.'));
     } finally {
       setIsIssuingCerts(false);
     }
@@ -235,7 +236,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
           : `${attempt.studentName} natijasi qayta tiklandi.`
       );
     } catch (err: any) {
-      onNotify('error', err?.message || 'Holatni o‘zgartirishda xatolik.');
+      onNotify('error', extractErrorMessage(err, 'Holatni o‘zgartirishda xatolik.'));
     } finally {
       setUpdatingId(null);
     }
@@ -370,6 +371,17 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
             <div className="py-12 flex flex-col items-center justify-center text-slate-500">
               <Loader2 className="w-7 h-7 animate-spin text-blue-900 mb-2" />
               <span className="text-xs font-medium">Reyting jadvali yuklanmoqda...</span>
+            </div>
+          ) : loadError ? (
+            <div className="py-10 text-center border border-rose-200 bg-rose-50/50 rounded-xl space-y-2 px-4">
+              <p className="text-sm font-semibold text-rose-900">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => loadRanking(olympiad.id)}
+                className="px-4 py-1.5 bg-white border border-rose-200 text-rose-800 text-xs font-semibold rounded-lg hover:bg-rose-100 cursor-pointer"
+              >
+                Qayta yuklash
+              </button>
             </div>
           ) : filteredAttempts.length === 0 ? (
             <div className="py-12 text-center border border-dashed border-slate-200 rounded-xl">

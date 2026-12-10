@@ -159,7 +159,7 @@ export const PublicLandingPage: React.FC<Props> = ({
     return olympiadTests
       .filter(o => !o.isDeleted && o.status !== 'Qoralama')
       .sort((a, b) => {
-        const order = { active: 0, upcoming: 1, ended: 2 } as const;
+        const order = { active: 0, upcoming: 1, ended: 2, draft: 3 } as const;
         return order[getOlympiadPhase(a)] - order[getOlympiadPhase(b)];
       });
   }, [olympiadTests]);
@@ -1019,7 +1019,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                         </div>
                         <div className="flex items-center gap-1.5">
                           <Calendar className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-                          <span>{formatOlympiadDateTime(ol.startAt)}</span>
+                          <span>{formatOlympiadDateTime(ol.startTime)}</span>
                         </div>
                       </div>
                     </div>

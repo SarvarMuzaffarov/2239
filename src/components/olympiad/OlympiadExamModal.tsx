@@ -21,6 +21,8 @@ import {
 import {
   fetchOlympiadQuestionsForStudent,
   gradeOlympiadSubmission,
+  getOlympiadPhase,
+  extractErrorMessage,
 } from '../../lib/olympiadApi';
 import { submitOlympiadAttempt } from '../../services/firestoreService';
 import type {
@@ -110,7 +112,24 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
   const lastSwitchEventRef = useRef<number>(0);
   const submittingLockRef = useRef<boolean>(false);
 
-  const nextAttemptNumber = existingAttempts.filter(a => a.olympiadId === olympiad?.id).length + 1;
+  // Refs synced to latest values so auto-submit/timer/anti-cheat never reads stale closures
+  const answersRef = useRef<Record<string, number>>({});
+  const tabSwitchCountRef = useRef<number>(0);
+  const fullscreenExitCountRef = useRef<number>(0);
+  const cheatingReasonsRef = useRef<string[]>([]);
+  const startedAtMsRef = useRef<number>(Date.now());
+
+  answersRef.current = answers;
+  tabSwitchCountRef.current = tabSwitchCount;
+  fullscreenExitCountRef.current = fullscreenExitCount;
+  cheatingReasonsRef.current = cheatingReasons;
+  startedAtMsRef.current = startedAtMs;
+
+  const myUsedAttemptsCount = existingAttempts.filter(
+    a => a.olympiadId === olympiad?.id && (a.studentId === studentId || a.studentId === currentUser.id)
+  ).length;
+  const nextAttemptNumber = myUsedAttemptsCount + 1;
+  const isAttemptsExhausted = Boolean(olympiad) && !initialReviewAttempt && myUsedAttemptsCount >= (olympiad?.maxAttempts || 1);
 
   // Initialize state when modal opens
   useEffect(() => {
@@ -123,9 +142,10 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
     if (initialReviewAttempt) {
       setSubmittedAttempt(initialReviewAttempt);
       setStage('submitted');
+      const isOlympiadEnded = olympiad.status === 'Yakunlangan' || getOlympiadPhase(olympiad) === 'ended';
       const canSeeReview =
         olympiad.mode === 'practice' ||
-        (olympiad.showCorrectAnswersAfterEnd && olympiad.status === 'Yakunlangan');
+        (olympiad.showCorrectAnswersAfterEnd && isOlympiadEnded);
       if (canSeeReview) {
         setIsLoadingReview(true);
         gradeOlympiadSubmission(olympiad, initialReviewAttempt.answers || {}, true)
@@ -199,23 +219,31 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
       submittingLockRef.current = true;
       setIsSubmitting(true);
 
-      const finalReasons = forcedReason ? [...cheatingReasons, forcedReason] : [...cheatingReasons];
-      const finalTabCount = tabSwitchCount;
+      const latestAnswers = answersRef.current;
+      const latestTabCount = forcedByCheating
+        ? Math.max(tabSwitchCountRef.current, (olympiad.maxTabSwitches || 3) + 1)
+        : tabSwitchCountRef.current;
+      const latestFsExits = fullscreenExitCountRef.current;
+      const latestStartedMs = startedAtMsRef.current;
+      const baseReasons = cheatingReasonsRef.current;
+      const finalReasons = forcedReason ? [...baseReasons, forcedReason] : [...baseReasons];
+
       const elapsedSec = Math.max(
         1,
-        Math.min(olympiad.durationMinutes * 60, Math.round((Date.now() - startedAtMs) / 1000))
+        Math.min(olympiad.durationMinutes * 60, Math.round((Date.now() - latestStartedMs) / 1000))
       );
 
       try {
+        const isOlympiadEnded = olympiad.status === 'Yakunlangan' || getOlympiadPhase(olympiad) === 'ended';
         const includeReview =
           olympiad.mode === 'practice' ||
-          (olympiad.showCorrectAnswersAfterEnd && olympiad.status === 'Yakunlangan');
+          (olympiad.showCorrectAnswersAfterEnd && isOlympiadEnded);
 
-        const graded = await gradeOlympiadSubmission(olympiad, answers, includeReview);
+        const graded = await gradeOlympiadSubmission(olympiad, latestAnswers, includeReview);
 
         const isFlagged =
           forcedByCheating ||
-          (olympiad.antiCheatEnabled && finalTabCount >= (olympiad.maxTabSwitches || 3));
+          (olympiad.antiCheatEnabled && latestTabCount >= (olympiad.maxTabSwitches || 3));
 
         const attemptRecord = await submitOlympiadAttempt({
           olympiadId: olympiad.id,
@@ -228,7 +256,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
           studentCourse: studentProfile?.course,
           supervisorId: studentProfile?.supervisorId || '',
           attemptNumber: nextAttemptNumber,
-          startedAt: new Date(startedAtMs).toISOString(),
+          startedAt: new Date(latestStartedMs).toISOString(),
           submittedAt: new Date().toISOString(),
           timeSpentSeconds: elapsedSec,
           score: graded.score,
@@ -237,12 +265,12 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
           correctCount: graded.correctCount,
           wrongCount: graded.wrongCount,
           unansweredCount: graded.unansweredCount,
-          tabSwitchCount: finalTabCount,
-          fullscreenExitCount,
+          tabSwitchCount: latestTabCount,
+          fullscreenExitCount: latestFsExits,
           flaggedForCheating: isFlagged,
           ...(finalReasons.length > 0 ? { cheatingReasons: finalReasons } : {}),
           status: 'Yakunlangan',
-          answers,
+          answers: latestAnswers,
         });
 
         try {
@@ -265,18 +293,13 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
         }
       } catch (err: any) {
         submittingLockRef.current = false;
-        onNotify('error', err?.message || 'Testni topshirishda xatolik yuz berdi. Qayta urinib ko‘ring.');
+        onNotify('error', extractErrorMessage(err, 'Testni topshirishda xatolik yuz berdi. Qayta urinib ko‘ring.'));
       } finally {
         setIsSubmitting(false);
       }
     },
     [
       olympiad,
-      cheatingReasons,
-      tabSwitchCount,
-      fullscreenExitCount,
-      startedAtMs,
-      answers,
       studentId,
       studentProfile,
       currentUser,
@@ -311,26 +334,32 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
     if (stage !== 'running' || !olympiad?.antiCheatEnabled) return;
 
     const recordViolation = (reasonLabel: string) => {
+      if (submittingLockRef.current) return;
       const now = Date.now();
+      // 2.5s grace period right after test starts so fullscreen prompt transitions do not count as blur
+      if (now - startedAtMsRef.current < 2500) return;
       if (now - lastSwitchEventRef.current < 1500) return;
       lastSwitchEventRef.current = now;
 
       const stamp = new Date().toLocaleTimeString('uz-UZ');
-      setCheatingReasons(prev => [...prev, `${reasonLabel} (${stamp})`]);
-      setTabSwitchCount(prev => {
-        const next = prev + 1;
-        const limit = olympiad.maxTabSwitches || 3;
-        if (next > limit) {
-          setTimeout(() => {
-            performSubmit(true, `Limitdan oshildi (${next}/${limit} marta oyna tark etildi)`);
-          }, 250);
-        } else {
-          setAntiCheatWarning(
-            `Ogohlantirish (${next}/${limit}): Test oynasidan chiqish qoidabuzarlik sifatida qayd etildi!`
-          );
-        }
-        return next;
-      });
+      const reasonLine = `${reasonLabel} (${stamp})`;
+      cheatingReasonsRef.current = [...cheatingReasonsRef.current, reasonLine];
+      setCheatingReasons(cheatingReasonsRef.current);
+
+      const next = tabSwitchCountRef.current + 1;
+      tabSwitchCountRef.current = next;
+      setTabSwitchCount(next);
+
+      const limit = olympiad.maxTabSwitches || 3;
+      if (next > limit) {
+        setTimeout(() => {
+          performSubmit(true, `Limitdan oshildi (${next}/${limit} marta oyna tark etildi)`);
+        }, 100);
+      } else {
+        setAntiCheatWarning(
+          `Ogohlantirish (${next}/${limit}): Test oynasidan chiqish qoidabuzarlik sifatida qayd etildi!`
+        );
+      }
     };
 
     const onVisibilityChange = () => {
@@ -346,8 +375,9 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
     const onFullscreenChange = () => {
       const active = Boolean(document.fullscreenElement);
       setIsFullscreen(active);
-      if (!active && olympiad.requireFullscreen) {
-        setFullscreenExitCount(c => c + 1);
+      if (!active && olympiad.requireFullscreen && !submittingLockRef.current) {
+        fullscreenExitCountRef.current += 1;
+        setFullscreenExitCount(fullscreenExitCountRef.current);
         recordViolation('To‘liq ekran rejimidan chiqildi');
       }
     };
@@ -379,7 +409,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
         setCurrentIdx(i => Math.min(questions.length - 1, i + 1));
       } else if (e.key === 'ArrowLeft') {
         setCurrentIdx(i => Math.max(0, i - 1));
-      } else if (['1', '2', '3', '4'].includes(e.key)) {
+      } else if (['1', '2', '3', '4', '5', '6'].includes(e.key)) {
         const q = questions[currentIdx];
         const optIdx = Number(e.key) - 1;
         if (q && q.options[optIdx]) {
@@ -394,6 +424,13 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
   if (!isOpen || !olympiad) return null;
 
   const handleStartExam = async () => {
+    if (isAttemptsExhausted) {
+      const msg = `Ushbu olimpiada uchun ajratilgan barcha urinishlar (${olympiad.maxAttempts}) tugagan.`;
+      setLoadError(msg);
+      onNotify('error', msg);
+      return;
+    }
+
     setIsLoadingQuestions(true);
     setLoadError(null);
     try {
@@ -410,6 +447,12 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
       }
 
       const now = Date.now();
+      startedAtMsRef.current = now;
+      answersRef.current = {};
+      tabSwitchCountRef.current = 0;
+      fullscreenExitCountRef.current = 0;
+      cheatingReasonsRef.current = [];
+
       setQuestions(res.questions);
       setAnswers({});
       setFlaggedIds([]);
@@ -421,7 +464,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
       setCurrentIdx(0);
       setStage('running');
     } catch (err: any) {
-      const msg = err?.message || 'Testni boshlashda xatolik yuz berdi.';
+      const msg = extractErrorMessage(err, 'Testni boshlashda xatolik yuz berdi.');
       setLoadError(msg);
       onNotify('error', msg);
     } finally {
@@ -617,7 +660,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isLoadingQuestions}
+                disabled={isLoadingQuestions || isAttemptsExhausted}
                 onClick={handleStartExam}
                 className="inline-flex items-center gap-2 px-6 py-2.5 text-xs sm:text-sm font-bold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-xl transition-colors shadow-xs cursor-pointer"
               >
@@ -978,7 +1021,8 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
                   </div>
                 ) : (
                   olympiad.mode === 'official' &&
-                  olympiad.status !== 'Yakunlangan' && (
+                  olympiad.status !== 'Yakunlangan' &&
+                  getOlympiadPhase(olympiad) !== 'ended' && (
                     <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
                       To‘g‘ri javoblar tahlili olimpiada rasman yakunlanganidan so‘ng ochiladi.
                     </div>

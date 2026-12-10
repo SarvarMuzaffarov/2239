@@ -22,6 +22,7 @@ import {
   getOlympiadPhase,
   isStudentEligibleForOlympiad,
   formatOlympiadDateTime,
+  extractErrorMessage,
 } from '../../lib/olympiadApi';
 import {
   deleteOlympiadTest,
@@ -119,7 +120,7 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
       );
       onNotify('success', `«${oly.title}» holati «${nextStatus}» ga o‘zgartirildi.`);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Holatni o‘zgartirishda xatolik.');
+      onNotify('error', extractErrorMessage(err, 'Holatni o‘zgartirishda xatolik.'));
     }
   };
 
@@ -133,7 +134,7 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
         });
         onNotify('success', `«${oly.title}» o‘chirildi.`);
       } catch (err: any) {
-        onNotify('error', err?.message || 'O‘chirishda xatolik.');
+        onNotify('error', extractErrorMessage(err, 'O‘chirishda xatolik.'));
       }
     };
 
@@ -416,6 +417,24 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
                         <Play className="w-3.5 h-3.5" />
                         <span>{attemptsUsed > 0 ? 'Qayta topshirish' : 'Testni boshlash'}</span>
                       </button>
+                    )}
+
+                    {isStudent && phase === 'active' && eligibility.eligible && !canRetake && (
+                      <span className="px-3 py-2 text-[11px] font-semibold text-slate-500 bg-slate-100 rounded-xl whitespace-nowrap">
+                        Urinishlar tugagan ({attemptsUsed}/{oly.maxAttempts || 1})
+                      </span>
+                    )}
+
+                    {isStudent && phase === 'upcoming' && (
+                      <span className="px-3 py-2 text-[11px] font-semibold text-blue-800 bg-blue-50 rounded-xl whitespace-nowrap">
+                        Tez orada boshlanadi
+                      </span>
+                    )}
+
+                    {isStudent && phase === 'ended' && !bestAttempt && (
+                      <span className="px-3 py-2 text-[11px] font-semibold text-slate-500 bg-slate-100 rounded-xl whitespace-nowrap">
+                        Muddat yakunlangan
+                      </span>
                     )}
 
                     {isAdminRole && (

@@ -4148,6 +4148,7 @@ export async function getOlympiadLeaderboard(olympiadId: string): Promise<Olympi
       if (b.status === 'Bekor qilingan' && a.status !== 'Bekor qilingan') return -1;
       if (b.score !== a.score) return b.score - a.score;
       if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+      if (a.flaggedForCheating !== b.flaggedForCheating) return a.flaggedForCheating ? 1 : -1;
       return a.timeSpentSeconds - b.timeSpentSeconds;
     });
   };
@@ -4306,6 +4307,51 @@ export async function updateOlympiadAttemptAdmin(
     'olympiads',
     attemptId,
     `Natija holati/taqdirlash yangilandi: ${existing?.studentName || attemptId}`
+  );
+}
+
+export async function updateOlympiadAttemptsCertificateBatch(
+  entries: Array<{
+    attemptId: string;
+    certificateId: string;
+    certificateNumber: string;
+    awardedRank?: number;
+  }>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  if (!entries || entries.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const CHUNK_SIZE = 350;
+
+  for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+    const chunk = entries.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const existing = offlineStore.getById('olympiadAttempts', item.attemptId) as OlympiadAttempt | undefined;
+      const patch = removeUndefinedFields({
+        certificateId: item.certificateId,
+        certificateNumber: item.certificateNumber,
+        ...(item.awardedRank ? { awardedRank: item.awardedRank } : {}),
+        updatedAt: nowIso,
+      });
+      if (existing) {
+        offlineStore.saveItem('olympiadAttempts', { ...existing, ...patch });
+      }
+      batch.set(doc(db, 'olympiadAttempts', item.attemptId), patch, { merge: true });
+    }
+    await withFirestoreTimeout(
+      batch.commit(),
+      15000,
+      'Olimpiada g‘oliblari hujjatlarini bog‘lashda xatolik yuz berdi.'
+    );
+  }
+
+  await logAuditAction(
+    actor,
+    'Olimpiada diplom va sertifikatlari biriktirildi',
+    'olympiads',
+    entries[0].attemptId,
+    `${entries.length} ta ishtirokchi natijasiga rasmiy hujjat biriktirildi`
   );
 }
 
