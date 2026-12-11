@@ -2,11 +2,16 @@ import crypto from 'crypto';
 
 interface ServerOlympiadQuestion {
   id: string;
+  questionType?: 'choice' | 'short_answer';
   text: string;
   formula?: string;
   imageUrl?: string;
   options: string[];
   correctIndex: number;
+  acceptedAnswers?: string[];
+  numericTolerance?: number;
+  caseSensitive?: boolean;
+  answerPlaceholder?: string;
   points: number;
   explanation?: string;
 }
@@ -78,16 +83,46 @@ function normalizeQuestionsPayload(raw: any[]): ServerOlympiadQuestion[] {
     const q = raw[i];
     if (!q || typeof q !== 'object') continue;
     const text = String(q.text || '').trim();
+    if (!text) continue;
+    const qType: 'choice' | 'short_answer' = q.questionType === 'short_answer' ? 'short_answer' : 'choice';
+    const rawPoints = Number(q.points);
+    const points = Number.isFinite(rawPoints) && rawPoints > 0 ? Math.min(100, rawPoints) : 1;
+
+    if (qType === 'short_answer') {
+      const acceptedAnswers = Array.isArray(q.acceptedAnswers)
+        ? q.acceptedAnswers.map((a: any) => String(a ?? '').trim()).filter(Boolean).slice(0, 20)
+        : [];
+      if (acceptedAnswers.length === 0) continue;
+      const rawTol = Number(q.numericTolerance);
+      const numericTolerance = Number.isFinite(rawTol) && rawTol > 0 ? Math.min(1000, rawTol) : undefined;
+      normalized.push({
+        id: typeof q.id === 'string' && q.id.trim() ? q.id.trim().slice(0, 80) : `q_${i + 1}`,
+        questionType: 'short_answer',
+        text,
+        ...(typeof q.formula === 'string' && q.formula.trim() ? { formula: q.formula.trim().slice(0, 1000) } : {}),
+        ...(typeof q.imageUrl === 'string' && q.imageUrl.trim() ? { imageUrl: q.imageUrl.trim().slice(0, 2000) } : {}),
+        options: [],
+        correctIndex: 0,
+        acceptedAnswers,
+        ...(numericTolerance !== undefined ? { numericTolerance } : {}),
+        ...(q.caseSensitive ? { caseSensitive: true } : {}),
+        points,
+        ...(typeof q.explanation === 'string' && q.explanation.trim()
+          ? { explanation: q.explanation.trim().slice(0, 2000) }
+          : {}),
+      });
+      continue;
+    }
+
     const options = Array.isArray(q.options)
       ? q.options.map((o: any) => String(o ?? '').trim()).filter(Boolean).slice(0, 6)
       : [];
-    if (!text || options.length < 2) continue;
+    if (options.length < 2) continue;
     const rawCorrect = Number.isInteger(Number(q.correctIndex)) ? Number(q.correctIndex) : 0;
     const correctIndex = Math.max(0, Math.min(options.length - 1, rawCorrect));
-    const rawPoints = Number(q.points);
-    const points = Number.isFinite(rawPoints) && rawPoints > 0 ? Math.min(100, rawPoints) : 1;
     normalized.push({
       id: typeof q.id === 'string' && q.id.trim() ? q.id.trim().slice(0, 80) : `q_${i + 1}`,
+      questionType: 'choice',
       text,
       ...(typeof q.formula === 'string' && q.formula.trim() ? { formula: q.formula.trim().slice(0, 1000) } : {}),
       ...(typeof q.imageUrl === 'string' && q.imageUrl.trim() ? { imageUrl: q.imageUrl.trim().slice(0, 2000) } : {}),
@@ -100,6 +135,39 @@ function normalizeQuestionsPayload(raw: any[]): ServerOlympiadQuestion[] {
     });
   }
   return normalized;
+}
+
+function matchShortAnswer(
+  rawAnswer: string,
+  acceptedAnswers: string[],
+  numericTolerance?: number,
+  caseSensitive?: boolean
+): boolean {
+  const cleanInput = rawAnswer.trim().replace(/\s+/g, ' ');
+  if (!cleanInput) return false;
+  const numInputStr = cleanInput.replace(/,/g, '.').replace(/\s+/g, '');
+  const isNumInput = /^-?\d+(?:\.\d+)?$/.test(numInputStr);
+  const numInput = isNumInput ? Number(numInputStr) : NaN;
+
+  for (const candidateRaw of acceptedAnswers) {
+    const candidate = String(candidateRaw || '').trim().replace(/\s+/g, ' ');
+    if (!candidate) continue;
+    const numCandStr = candidate.replace(/,/g, '.').replace(/\s+/g, '');
+    const isNumCand = /^-?\d+(?:\.\d+)?$/.test(numCandStr);
+    if (isNumInput && isNumCand && Number.isFinite(numInput)) {
+      const numCand = Number(numCandStr);
+      const tol = typeof numericTolerance === 'number' && numericTolerance > 0 ? numericTolerance : 1e-9;
+      if (Math.abs(numInput - numCand) <= tol) {
+        return true;
+      }
+    }
+    if (caseSensitive) {
+      if (cleanInput === candidate) return true;
+    } else {
+      if (cleanInput.toLowerCase() === candidate.toLowerCase()) return true;
+    }
+  }
+  return false;
 }
 
 async function resolveOlympiadQuestions(
@@ -162,7 +230,7 @@ export default async function handler(req: any, res: any) {
       return res.status(404).json({ ok: false, error: 'Baholash uchun savollar banki topilmadi.' });
     }
 
-    const safeAnswers: Record<string, number> =
+    const safeAnswers: Record<string, number | string> =
       answers && typeof answers === 'object' && !Array.isArray(answers) ? answers : {};
 
     let score = 0;
@@ -172,10 +240,43 @@ export default async function handler(req: any, res: any) {
     let unansweredCount = 0;
 
     const reviewItems = questions.map(q => {
+      const qType: 'choice' | 'short_answer' = q.questionType === 'short_answer' ? 'short_answer' : 'choice';
       totalPoints += q.points;
       const rawSelected = safeAnswers[q.id];
+
+      if (qType === 'short_answer') {
+        const selectedText = rawSelected !== undefined && rawSelected !== null ? String(rawSelected).trim() : '';
+        const accepted = Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [];
+        let isCorrect = false;
+        if (!selectedText) {
+          unansweredCount += 1;
+        } else if (matchShortAnswer(selectedText, accepted, q.numericTolerance, q.caseSensitive)) {
+          isCorrect = true;
+          correctCount += 1;
+          score += q.points;
+        } else {
+          wrongCount += 1;
+        }
+
+        return {
+          questionId: q.id,
+          questionType: 'short_answer' as const,
+          text: q.text,
+          ...(q.formula ? { formula: q.formula } : {}),
+          options: [],
+          selectedIndex: null,
+          correctIndex: 0,
+          selectedText: selectedText || null,
+          acceptedAnswers: accepted,
+          isCorrect,
+          pointsEarned: isCorrect ? q.points : 0,
+          maxPoints: q.points,
+          ...(q.explanation ? { explanation: q.explanation } : {}),
+        };
+      }
+
       const selectedIndex =
-        rawSelected !== undefined && rawSelected !== null && Number.isInteger(Number(rawSelected))
+        rawSelected !== undefined && rawSelected !== null && rawSelected !== '' && Number.isInteger(Number(rawSelected))
           ? Number(rawSelected)
           : null;
 
@@ -192,6 +293,7 @@ export default async function handler(req: any, res: any) {
 
       return {
         questionId: q.id,
+        questionType: 'choice' as const,
         text: q.text,
         ...(q.formula ? { formula: q.formula } : {}),
         options: q.options,

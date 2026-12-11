@@ -25,7 +25,9 @@ import {
   extractErrorMessage,
 } from '../../lib/olympiadApi';
 import { submitOlympiadAttempt } from '../../services/firestoreService';
+import { ScientificFormula } from '../ScientificFormula';
 import type {
+  OlympiadAnswerValue,
   OlympiadAttempt,
   OlympiadPublicQuestion,
   OlympiadReviewItem,
@@ -52,7 +54,7 @@ interface ExamDraft {
   attemptNumber: number;
   startedAtMs: number;
   questions: OlympiadPublicQuestion[];
-  answers: Record<string, number>;
+  answers: Record<string, OlympiadAnswerValue>;
   flaggedIds: string[];
   tabSwitchCount: number;
   fullscreenExitCount: number;
@@ -90,7 +92,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [questions, setQuestions] = useState<OlympiadPublicQuestion[]>([]);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [answers, setAnswers] = useState<Record<string, OlympiadAnswerValue>>({});
   const [flaggedIds, setFlaggedIds] = useState<string[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [startedAtMs, setStartedAtMs] = useState<number>(Date.now());
@@ -113,7 +115,7 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
   const submittingLockRef = useRef<boolean>(false);
 
   // Refs synced to latest values so auto-submit/timer/anti-cheat never reads stale closures
-  const answersRef = useRef<Record<string, number>>({});
+  const answersRef = useRef<Record<string, OlympiadAnswerValue>>({});
   const tabSwitchCountRef = useRef<number>(0);
   const fullscreenExitCountRef = useRef<number>(0);
   const cheatingReasonsRef = useRef<string[]>([]);
@@ -401,16 +403,24 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
     };
   }, [stage, olympiad, performSubmit]);
 
-  // Keyboard shortcuts during running exam
+  // Keyboard shortcuts during running exam (disabled when typing inside inputs)
   useEffect(() => {
     if (stage !== 'running' || questions.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+      if (isTyping) return;
+
       if (e.key === 'ArrowRight') {
         setCurrentIdx(i => Math.min(questions.length - 1, i + 1));
       } else if (e.key === 'ArrowLeft') {
         setCurrentIdx(i => Math.max(0, i - 1));
       } else if (['1', '2', '3', '4', '5', '6'].includes(e.key)) {
         const q = questions[currentIdx];
+        if (q?.questionType === 'short_answer') return;
         const optIdx = Number(e.key) - 1;
         if (q && q.options[optIdx]) {
           setAnswers(prev => ({ ...prev, [q.id]: q.options[optIdx].origIndex }));
@@ -485,7 +495,10 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
   };
 
   const currentQ = questions[currentIdx];
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = questions.filter(q => {
+    const val = answers[q.id];
+    return val !== undefined && val !== null && String(val).trim() !== '';
+  }).length;
   const maxTabsAllowed = olympiad.maxTabSwitches || 3;
 
   return (
@@ -730,8 +743,8 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
                 </h4>
 
                 {currentQ.formula && (
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-sm text-slate-800 overflow-x-auto">
-                    {currentQ.formula}
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-base text-slate-900 overflow-x-auto">
+                    <ScientificFormula formula={currentQ.formula} />
                   </div>
                 )}
 
@@ -746,38 +759,63 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
                   </div>
                 )}
 
-                {/* Answer Choices */}
-                <div className="space-y-2.5 pt-2">
-                  {currentQ.options.map((opt, displayIdx) => {
-                    const letter = String.fromCharCode(65 + displayIdx);
-                    const isSelected = answers[currentQ.id] === opt.origIndex;
-                    return (
-                      <button
-                        key={opt.origIndex}
-                        type="button"
-                        onClick={() =>
-                          setAnswers(prev => ({ ...prev, [currentQ.id]: opt.origIndex }))
-                        }
-                        className={`w-full text-left p-3.5 sm:p-4 rounded-xl border transition-all flex items-start gap-3 cursor-pointer ${
-                          isSelected
-                            ? 'bg-blue-50 border-blue-900 text-slate-900 shadow-2xs'
-                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
+                {/* Answer Area: Short Answer Input OR Multiple Choice Options */}
+                {currentQ.questionType === 'short_answer' ? (
+                  <div className="pt-2 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Javobingizni kiriting (son yoki qisqa matn):
+                    </label>
+                    <input
+                      type="text"
+                      value={typeof answers[currentQ.id] === 'string' ? (answers[currentQ.id] as string) : ''}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setAnswers(prev => {
+                          if (!val) {
+                            const next = { ...prev };
+                            delete next[currentQ.id];
+                            return next;
+                          }
+                          return { ...prev, [currentQ.id]: val };
+                        });
+                      }}
+                      placeholder={currentQ.answerPlaceholder || 'Masalan: 44.8 yoki kimyoviy nomini yozing...'}
+                      className="w-full px-4 py-3 text-base bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-medium text-slate-900"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 pt-2">
+                    {currentQ.options.map((opt, displayIdx) => {
+                      const letter = String.fromCharCode(65 + displayIdx);
+                      const isSelected = answers[currentQ.id] === opt.origIndex;
+                      return (
+                        <button
+                          key={opt.origIndex}
+                          type="button"
+                          onClick={() =>
+                            setAnswers(prev => ({ ...prev, [currentQ.id]: opt.origIndex }))
+                          }
+                          className={`w-full text-left p-3.5 sm:p-4 rounded-xl border transition-all flex items-start gap-3 cursor-pointer ${
                             isSelected
-                              ? 'bg-blue-900 text-white'
-                              : 'bg-slate-100 text-slate-700'
+                              ? 'bg-blue-50 border-blue-900 text-slate-900 shadow-2xs'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
                           }`}
                         >
-                          {letter}
-                        </span>
-                        <span className="text-sm leading-relaxed pt-0.5">{opt.text}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                          <span
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
+                              isSelected
+                                ? 'bg-blue-900 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {letter}
+                          </span>
+                          <span className="text-sm leading-relaxed pt-0.5">{opt.text}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Navigation Controls */}
@@ -828,7 +866,8 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
                 <div className="grid grid-cols-7 sm:grid-cols-10 lg:grid-cols-5 gap-1.5">
                   {questions.map((q, idx) => {
                     const isCurrent = idx === currentIdx;
-                    const isAnswered = answers[q.id] !== undefined;
+                    const ansVal = answers[q.id];
+                    const isAnswered = ansVal !== undefined && ansVal !== null && String(ansVal).trim() !== '';
                     const isFlagged = flaggedIds.includes(q.id);
                     return (
                       <button
@@ -983,33 +1022,51 @@ export const OlympiadExamModal: React.FC<OlympiadExamModalProps> = ({
                         </div>
 
                         {item.formula && (
-                          <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-xs text-slate-700">
-                            {item.formula}
+                          <div className="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-800">
+                            <ScientificFormula formula={item.formula} />
                           </div>
                         )}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                          {item.options.map((opt, optIdx) => {
-                            const isSelected = item.selectedIndex === optIdx;
-                            const isTrueAns = item.correctIndex === optIdx;
-                            return (
-                              <div
-                                key={optIdx}
-                                className={`px-3 py-2 rounded-lg border ${
-                                  isTrueAns
-                                    ? 'bg-emerald-50 border-emerald-400 text-emerald-900 font-semibold'
-                                    : isSelected
-                                    ? 'bg-rose-50 border-rose-300 text-rose-900'
-                                    : 'bg-slate-50 border-slate-200 text-slate-600'
-                                }`}
-                              >
-                                {String.fromCharCode(65 + optIdx)}) {opt}
-                                {isTrueAns && ' ✓ (To‘g‘ri)'}
-                                {isSelected && !isTrueAns && ' ✕ (Sizning javobingiz)'}
-                              </div>
-                            );
-                          })}
-                        </div>
+                        {item.questionType === 'short_answer' ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            <div
+                              className={`px-3 py-2 rounded-lg border ${
+                                item.isCorrect
+                                  ? 'bg-emerald-50 border-emerald-400 text-emerald-900 font-semibold'
+                                  : 'bg-rose-50 border-rose-300 text-rose-900'
+                              }`}
+                            >
+                              Sizning javobingiz:{' '}
+                              <strong>{item.selectedText?.trim() ? item.selectedText : 'Javob berilmagan'}</strong>
+                            </div>
+                            <div className="px-3 py-2 rounded-lg border bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold">
+                              To‘g‘ri javob: {(item.acceptedAnswers || []).join(' / ')}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            {item.options.map((opt, optIdx) => {
+                              const isSelected = item.selectedIndex === optIdx;
+                              const isTrueAns = item.correctIndex === optIdx;
+                              return (
+                                <div
+                                  key={optIdx}
+                                  className={`px-3 py-2 rounded-lg border ${
+                                    isTrueAns
+                                      ? 'bg-emerald-50 border-emerald-400 text-emerald-900 font-semibold'
+                                      : isSelected
+                                      ? 'bg-rose-50 border-rose-300 text-rose-900'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {String.fromCharCode(65 + optIdx)}) {opt}
+                                  {isTrueAns && ' ✓ (To‘g‘ri)'}
+                                  {isSelected && !isTrueAns && ' ✕ (Sizning javobingiz)'}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         {item.explanation && (
                           <p className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-200">

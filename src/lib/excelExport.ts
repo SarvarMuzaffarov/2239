@@ -601,46 +601,129 @@ export async function exportOlympiadLeaderboardToExcel(
 
 /**
  * Downloads a ready-to-fill Excel (.xlsx) template for bulk importing Olympiad questions
+ * Supports both multiple-choice (A-F) and short-answer questions.
  */
 export function downloadOlympiadQuestionsTemplateExcel(): void {
   const sampleRows = [
     {
       Savol: 'Suv molekulasining kimyoviy formulasi qaysi?',
-      Formula: 'M(H₂O) = 18 g/mol',
-      A: 'H2O',
-      B: 'CO2',
+      Formula: 'M(H_{2}O) = 18 g/mol',
+      Savol_turi: 'choice',
+      A: 'H_{2}O',
+      B: 'CO_{2}',
       C: 'NaCl',
-      D: 'CH4',
+      D: 'CH_{4}',
       Togri_javob: 'A',
+      Qisqa_javob: '',
       Ball: 2,
       Izoh: 'Suv ikkita vodorod va bitta kislorod atomidan tashkil topgan.',
     },
     {
       Savol: 'Kvadrat tenglamaning diskriminanti qaysi formula bilan topiladi?',
-      Formula: 'ax² + bx + c = 0',
-      A: 'b² + 4ac',
-      B: 'b² - 4ac',
+      Formula: 'ax^{2} + bx + c = 0',
+      Savol_turi: 'choice',
+      A: 'b^{2} + 4ac',
+      B: 'b^{2} - 4ac',
       C: '2b - 4ac',
-      D: '4ac - b²',
+      D: '4ac - b^{2}',
       Togri_javob: 'B',
+      Qisqa_javob: '',
       Ball: 2,
-      Izoh: 'Standart kvadrat tenglama diskriminanti D = b² - 4ac.',
+      Izoh: 'Standart kvadrat tenglama diskriminanti D = b^{2} - 4ac.',
+    },
+    {
+      Savol: 'Normal sharoitda 2 mol kislorod (O₂) gazining hajmini (litrda) hisoblang:',
+      Formula: 'V = n * V_{m}, V_{m} = 22.4 L/mol',
+      Savol_turi: 'short_answer',
+      A: '',
+      B: '',
+      C: '',
+      D: '',
+      Togri_javob: '',
+      Qisqa_javob: '44.8 | 44,8',
+      Ball: 3,
+      Izoh: '2 mol * 22.4 L/mol = 44.8 litr.',
     },
   ];
   const worksheet = XLSX.utils.json_to_sheet(sampleRows);
   worksheet['!cols'] = [
     { wch: 45 },
-    { wch: 22 },
-    { wch: 20 },
-    { wch: 20 },
-    { wch: 20 },
-    { wch: 20 },
+    { wch: 26 },
     { wch: 14 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 22 },
     { wch: 8 },
     { wch: 40 },
   ];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Savollar_Shabloni');
   XLSX.writeFile(workbook, 'Olimpiada_Savollar_Shabloni.xlsx');
+}
+
+/**
+ * Exports scholarship applications to Excel (.xlsx)
+ */
+export function exportScholarshipApplicationsToExcel(
+  scholarshipTitle: string,
+  applications: Array<{
+    studentName: string;
+    studentCourse?: number;
+    studentGroup?: string;
+    studentFaculty?: string;
+    studentPhone?: string;
+    gpa?: string;
+    commissionScore?: number;
+    status: string;
+    projectsCount?: number;
+    achievementsCount?: number;
+    certificatesCount?: number;
+    languageCertificatesCount?: number;
+    createdAt: string;
+  }>
+): void {
+  const rows = applications.map((a, idx) => ({
+    '№': idx + 1,
+    'Talaba F.I.Sh.': a.studentName || '—',
+    'Ta’lim yo‘nalishi': a.studentFaculty ? (canonicalizeDirection(a.studentFaculty) || a.studentFaculty) : '—',
+    'Kurs': a.studentCourse ? `${a.studentCourse}-kurs` : '—',
+    'Guruh': a.studentGroup || '—',
+    'Telefon': a.studentPhone || '—',
+    'GPA / O‘rtacha ball': a.gpa || '—',
+    'Loyihalar': a.projectsCount ?? 0,
+    'Yutuqlar': a.achievementsCount ?? 0,
+    'Sertifikatlar': a.certificatesCount ?? 0,
+    'Til sertifikatlari': a.languageCertificatesCount ?? 0,
+    'Komissiya bali': a.commissionScore !== undefined ? a.commissionScore : '—',
+    'Holati': a.status,
+    'Topshirilgan sana': a.createdAt ? new Date(a.createdAt).toLocaleDateString('uz-UZ') : '—',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [
+    { wch: 5 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 18 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Stipendiya_Arizalari');
+  const safeName = (scholarshipTitle || 'Stipendiya').replace(/[^a-zA-Z0-9\u0400-\u04FF_-]+/g, '_').slice(0, 35);
+  const dateStr = new Date().toISOString().split('T')[0];
+  XLSX.writeFile(workbook, `${safeName}_Arizalar_${dateStr}.xlsx`);
 }
 

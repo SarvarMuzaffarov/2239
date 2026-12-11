@@ -21,6 +21,8 @@ export type PermissionResource =
   | 'trash'
   | 'clubs'
   | 'olympiads'
+  | 'scholarships'
+  | 'polls'
   | 'settings';
 
 export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'approve' | 'export';
@@ -246,6 +248,8 @@ export interface EventItem {
   documentUrl?: string;
   eligibleDirections?: string[];
   eligibleCourses?: number[];
+  checkedInIds?: string[];
+  checkedInMap?: Record<string, string>;
   isDeleted?: boolean;
   deletedAt?: string;
   deletedBy?: string;
@@ -273,6 +277,9 @@ export interface EventRegistration {
   reviewNotes?: string;
   reviewedAt?: string;
   reviewedBy?: string;
+  checkedIn?: boolean;
+  checkedInAt?: string;
+  checkedInBy?: string;
 }
 
 export interface Announcement {
@@ -422,33 +429,46 @@ export interface ClubEnrollment {
   status: 'Faol' | 'Kutilmoqda' | 'Bekor qilingan';
 }
 
+export type OlympiadQuestionType = 'choice' | 'short_answer';
+export type OlympiadAnswerValue = number | string;
+
 export interface OlympiadQuestion {
   id: string;
+  questionType?: OlympiadQuestionType;
   text: string;
   formula?: string;
   imageUrl?: string;
   options: string[];
   correctIndex: number; // Server & Admin only; stripped before sending to students
+  acceptedAnswers?: string[]; // Server & Admin only for short_answer
+  numericTolerance?: number; // Optional ± tolerance for numeric answers
+  caseSensitive?: boolean;
+  answerPlaceholder?: string;
   points: number;
   explanation?: string;
 }
 
 export interface OlympiadPublicQuestion {
   id: string;
+  questionType?: OlympiadQuestionType;
   text: string;
   formula?: string;
   imageUrl?: string;
   options: Array<{ origIndex: number; text: string }>;
+  answerPlaceholder?: string;
   points: number;
 }
 
 export interface OlympiadReviewItem {
   questionId: string;
+  questionType?: OlympiadQuestionType;
   text: string;
   formula?: string;
   options: string[];
   selectedIndex: number | null;
   correctIndex: number;
+  selectedText?: string | null;
+  acceptedAnswers?: string[];
   isCorrect: boolean;
   pointsEarned: number;
   maxPoints: number;
@@ -462,6 +482,10 @@ export interface OlympiadTest {
   description: string;
   mode: 'official' | 'practice';
   status: 'Qoralama' | 'Faol' | 'Yakunlangan';
+  stage?: 1 | 2;
+  parentOlympiadId?: string;
+  parentOlympiadTitle?: string;
+  qualifiedStudentIds?: string[];
   eventId?: string;
   startTime: string;
   endTime: string;
@@ -517,12 +541,93 @@ export interface OlympiadAttempt {
   flaggedForCheating: boolean;
   cheatingReasons?: string[];
   status: 'Yakunlangan' | 'Bekor qilingan';
-  answers: Record<string, number>;
+  answers: Record<string, OlympiadAnswerValue>;
   awardedRank?: number;
   certificateId?: string;
   certificateNumber?: string;
   updatedAt?: string;
   isDeleted?: boolean;
+}
+
+export interface ScholarshipProgram {
+  id: string;
+  title: string;
+  organization: string;
+  category: 'Nomdor stipendiya' | 'Davlat stipendiyasi' | 'Rektor stipendiyasi' | 'Ilmiy grant' | 'Boshqa';
+  amountOrBenefit: string;
+  description: string;
+  requirements?: string;
+  deadline: string;
+  eligibleCourses?: number[];
+  eligibleDirections?: string[];
+  maxQuota?: number;
+  status: 'Faol' | 'Yakunlangan' | 'Qoralama';
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+}
+
+export interface ScholarshipApplication {
+  id: string;
+  scholarshipId: string;
+  scholarshipTitle: string;
+  studentId: string;
+  studentUserId?: string;
+  studentName: string;
+  studentPhone?: string;
+  studentCourse?: number;
+  studentGroup?: string;
+  studentFaculty?: string;
+  gpa?: string;
+  motivationText: string;
+  achievementsSummary?: string;
+  projectsCount?: number;
+  achievementsCount?: number;
+  certificatesCount?: number;
+  languageCertificatesCount?: number;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  storagePath?: string;
+  status: 'Kutilmoqda' | 'Ko‘rib chiqilmoqda' | 'Tasdiqlangan' | 'Rad etilgan';
+  commissionScore?: number;
+  reviewNotes?: string;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+  isDeleted?: boolean;
+}
+
+export interface PollOption {
+  id: string;
+  label: string;
+  votes: number;
+}
+
+export interface PollItem {
+  id: string;
+  title: string;
+  description?: string;
+  targetAudience: 'Barchaga' | 'Talabalar' | 'Ilmiy rahbarlar' | 'Ommaviy';
+  allowMultiple: boolean;
+  status: 'Faol' | 'Yakunlangan' | 'Qoralama';
+  closesAt?: string;
+  options: PollOption[];
+  totalVotes: number;
+  voterVotes?: Record<string, string[]>;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
 }
 
 

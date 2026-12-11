@@ -11,12 +11,16 @@ import {
   Ban,
   RotateCcw,
   Medal,
+  ArrowRight,
+  FileDown,
 } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import {
   getOlympiadLeaderboard,
   createOfficialCertificatesBatch,
   updateOlympiadAttemptAdmin,
   updateOlympiadAttemptsCertificateBatch,
+  promoteOlympiadFinalists,
 } from '../../services/firestoreService';
 import { extractErrorMessage } from '../../lib/olympiadApi';
 import {
@@ -34,20 +38,24 @@ import type {
 interface OlympiadLeaderboardModalProps {
   isOpen: boolean;
   olympiad: OlympiadTest | null;
+  allOlympiads?: OlympiadTest[];
   currentUser: UserAccount;
   certificates: CertificateItem[];
   onClose: () => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
   onOpenStudentProfile?: (studentId: string) => void;
+  onCreateStage2?: (sourceOlympiad: OlympiadTest, qualifiedStudentIds: string[]) => void;
 }
 
 export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> = ({
   isOpen,
   olympiad,
+  allOlympiads = [],
   currentUser,
   onClose,
   onNotify,
   onOpenStudentProfile,
+  onCreateStage2,
 }) => {
   const isAdmin = currentUser.role === 'admin' || currentUser.role === 'superAdmin';
 
@@ -59,6 +67,12 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
   const [isIssuingCerts, setIsIssuingCerts] = useState(false);
   const [alsoIssueParticipantCerts, setAlsoIssueParticipantCerts] = useState(true);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+
+  // 2-Stage Finalist promotion state
+  const [stageRule, setStageRule] = useState<'top_n' | 'passing_score'>('top_n');
+  const [topNCount, setTopNCount] = useState<number>(10);
+  const [targetStage2Id, setTargetStage2Id] = useState<string>('');
+  const [isPromoting, setIsPromoting] = useState(false);
 
   const loadRanking = async (olympiadId: string) => {
     setIsLoading(true);
@@ -96,7 +110,85 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
     [attempts]
   );
 
+  // Deduplicate ranked students (keep highest/fastest attempt per student)
+  const uniqueRankedStudents = useMemo(() => {
+    const seen = new Set<string>();
+    const list: OlympiadAttempt[] = [];
+    for (const att of validRanked) {
+      if (!seen.has(att.studentId)) {
+        seen.add(att.studentId);
+        list.push(att);
+      }
+    }
+    return list;
+  }, [validRanked]);
+
+  const matchedFinalists = useMemo(() => {
+    if (!olympiad) return [];
+    if (stageRule === 'top_n') {
+      return uniqueRankedStudents.slice(0, Math.max(1, Number(topNCount) || 10));
+    }
+    return uniqueRankedStudents.filter(a => a.percentage >= olympiad.passingScorePercent && a.score > 0);
+  }, [uniqueRankedStudents, stageRule, topNCount, olympiad]);
+
+  const stage2Targets = useMemo(() => {
+    if (!olympiad) return [];
+    return allOlympiads.filter(o => !o.isDeleted && o.id !== olympiad.id && o.stage === 2);
+  }, [allOlympiads, olympiad]);
+
   if (!isOpen || !olympiad) return null;
+
+  const handlePromoteToExistingStage2 = async () => {
+    if (!isAdmin || !targetStage2Id || matchedFinalists.length === 0) return;
+    setIsPromoting(true);
+    try {
+      const ids = matchedFinalists.map(m => m.studentId);
+      await promoteOlympiadFinalists(
+        { id: olympiad.id, title: olympiad.title },
+        targetStage2Id,
+        ids,
+        {
+          id: currentUser.id,
+          fullName: currentUser.fullName,
+          role: currentUser.role,
+        }
+      );
+      onNotify('success', `${ids.length} nafar finalchi 2-bosqichga muvaffaqiyatli o‘tkazildi!`);
+    } catch (err: any) {
+      onNotify('error', extractErrorMessage(err, 'Finalchilarni o‘tkazishda xatolik.'));
+    } finally {
+      setIsPromoting(false);
+    }
+  };
+
+  const handleDownloadFinalistPass = (att: OlympiadAttempt, rank: number) => {
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a5' });
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, 210, 28, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(15);
+    doc.text('FINAL BOSQICHI RUXSATNOMASI', 105, 13, { align: 'center' });
+    doc.setFontSize(9);
+    doc.text('TKTI Yangiyer filiali · Online Fan Olimpiadasi', 105, 21, { align: 'center' });
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(13);
+    doc.text(att.studentName || 'Talaba', 18, 46);
+    doc.setFontSize(10);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Olimpiada: ${olympiad.title}`, 18, 56);
+    doc.text(`Fan: ${olympiad.subject}`, 18, 63);
+    doc.text(`1-bosqich natijasi: ${att.score} / ${att.totalPoints} ball (${att.percentage}%) — ${rank}-o‘rin`, 18, 70);
+    doc.text(`Guruh / Yo‘nalish: ${att.studentGroup || '—'} · ${att.studentFaculty || '—'}`, 18, 77);
+    doc.text(`Holati: 2-bosqich (Final) ishtirokchisi`, 18, 86);
+
+    doc.setDrawColor(203, 213, 225);
+    doc.line(18, 100, 192, 100);
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Rasmiylashtirilgan sana: ${new Date().toLocaleDateString('uz-UZ')}`, 18, 110);
+    doc.save(`Final_ruxsatnomasi_${(att.studentName || 'talaba').replace(/\s+/g, '_')}.pdf`);
+  };
 
   const handleExportExcel = async () => {
     if (attempts.length === 0) {
@@ -312,6 +404,82 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
             </div>
           )}
 
+          {/* 2-Stage Finalist Selection Panel (Admin, Stage 1 Olympiads) */}
+          {isAdmin && !isLoading && validRanked.length > 0 && (olympiad.stage || 1) === 1 && (
+            <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/40 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-blue-950">2-bosqich (Final) ga o‘tkazish</h4>
+                  <p className="text-[11px] text-slate-600">
+                    Saralangan <strong className="text-blue-900 tabular-nums">{matchedFinalists.length} nafar</strong> talabani final bosqichiga o‘tkazing.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={stageRule}
+                    onChange={e => setStageRule(e.target.value as any)}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none"
+                  >
+                    <option value="top_n">Top-N ishtirokchi</option>
+                    <option value="passing_score">O‘tish bali (&gt;= {olympiad.passingScorePercent}%)</option>
+                  </select>
+
+                  {stageRule === 'top_n' && (
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={topNCount}
+                      onChange={e => setTopNCount(Math.max(1, Number(e.target.value) || 5))}
+                      className="w-16 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg tabular-nums"
+                      title="Saralanadigan talabalar soni"
+                    />
+                  )}
+
+                  {stage2Targets.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={targetStage2Id}
+                        onChange={e => setTargetStage2Id(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg max-w-[200px]"
+                      >
+                        <option value="">2-bosqichni tanlang...</option>
+                        {stage2Targets.map(t => (
+                          <option key={t.id} value={t.id}>{t.title}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!targetStage2Id || isPromoting || matchedFinalists.length === 0}
+                        onClick={handlePromoteToExistingStage2}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-blue-900 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {isPromoting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRight className="w-3.5 h-3.5" />}
+                        <span>O‘tkazish</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {onCreateStage2 && (
+                    <button
+                      type="button"
+                      disabled={matchedFinalists.length === 0}
+                      onClick={() => {
+                        onClose();
+                        onCreateStage2(olympiad, matchedFinalists.map(m => m.studentId));
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Yangi 2-bosqich yaratish</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Toolbar */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="relative flex-1">
@@ -477,7 +645,20 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
                           )}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700">
-                          {att.certificateNumber || '—'}
+                          <div className="flex items-center gap-2">
+                            <span>{att.certificateNumber || '—'}</span>
+                            {(isAdmin || att.studentId === currentUser.id) && !isCancelled && att.percentage >= olympiad.passingScorePercent && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadFinalistPass(att, rankNum > 0 ? rankNum : idx + 1)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-sans font-semibold bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-md cursor-pointer"
+                                title="Final ruxsatnomasi (PDF)"
+                              >
+                                <FileDown className="w-3 h-3" />
+                                <span>Ruxsatnoma</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                         {isAdmin && (
                           <td className="py-2.5 px-3 text-right">

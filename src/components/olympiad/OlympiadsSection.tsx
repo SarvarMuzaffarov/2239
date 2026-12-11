@@ -98,6 +98,10 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
   // Modals state
   const [managerOpen, setManagerOpen] = useState(false);
   const [editingOlympiad, setEditingOlympiad] = useState<OlympiadTest | null>(null);
+  const [prefillStage2, setPrefillStage2] = useState<{
+    parentOlympiad: OlympiadTest;
+    qualifiedStudentIds: string[];
+  } | null>(null);
 
   const [examOlympiad, setExamOlympiad] = useState<OlympiadTest | null>(null);
   const [examReviewAttempt, setExamReviewAttempt] = useState<OlympiadAttempt | null>(null);
@@ -388,6 +392,10 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
                       <span className="font-medium text-slate-700">{oly.subject}</span>
                       <span aria-hidden="true">·</span>
                       <span>{oly.mode === 'practice' ? 'Mashq rejimi' : 'Rasmiy'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className={oly.stage === 2 ? 'font-bold text-indigo-800' : 'text-slate-600'}>
+                        {oly.stage === 2 ? '2-bosqich (Final)' : '1-bosqich'}
+                      </span>
                     </div>
 
                     {oly.antiCheatEnabled && (
@@ -635,11 +643,14 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
       <OlympiadManagerModal
         isOpen={managerOpen}
         editingOlympiad={editingOlympiad}
+        allOlympiads={olympiads}
+        prefillStage2={prefillStage2}
         events={events}
         currentUser={currentUser}
         onClose={() => {
           setManagerOpen(false);
           setEditingOlympiad(null);
+          setPrefillStage2(null);
         }}
         onNotify={onNotify}
       />
@@ -661,11 +672,17 @@ export const OlympiadsSection: React.FC<OlympiadsSectionProps> = ({
       <OlympiadLeaderboardModal
         isOpen={Boolean(leaderboardOlympiad)}
         olympiad={leaderboardOlympiad}
+        allOlympiads={olympiads}
         currentUser={currentUser}
         certificates={certificates}
         onClose={() => setLeaderboardOlympiad(null)}
         onNotify={onNotify}
         onOpenStudentProfile={onOpenStudentProfile}
+        onCreateStage2={(source, qualifiedStudentIds) => {
+          setEditingOlympiad(null);
+          setPrefillStage2({ parentOlympiad: source, qualifiedStudentIds });
+          setManagerOpen(true);
+        }}
       />
     </div>
   );

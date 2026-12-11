@@ -1,8 +1,15 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    function isValidId(docId) {
+      return docId is string
+        && docId.size() >= 1
+        && docId.size() <= 160
+        && docId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNum(val) {
+      return val is int || val is float;
     }
 
     function isValidOlympiadTest(data) {
@@ -12,8 +19,8 @@ service cloud.firestore {
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150
         && data.mode in ['official', 'practice']
         && data.status in ['Qoralama', 'Faol', 'Yakunlangan']
-        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 360
-        && data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 500;
+        && isNum(data.durationMinutes) && data.durationMinutes >= 1 && data.durationMinutes <= 360
+        && isNum(data.questionCount) && data.questionCount >= 0 && data.questionCount <= 500;
     }
 
     function isValidOlympiadAttempt(data) {
@@ -22,23 +29,69 @@ service cloud.firestore {
         && data.olympiadId is string && data.olympiadId.size() <= 128
         && data.studentId is string && data.studentId.size() <= 128
         && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
-        && data.score is number && data.score >= 0
-        && data.totalPoints is number && data.totalPoints >= 0
-        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100;
+        && isNum(data.score) && data.score >= 0
+        && isNum(data.totalPoints) && data.totalPoints >= 0
+        && isNum(data.percentage) && data.percentage >= 0 && data.percentage <= 100;
+    }
+
+    function isValidScholarship(data) {
+      return data.keys().hasAll(['id', 'title', 'organization', 'category', 'deadline', 'status', 'createdAt'])
+        && data.id is string && data.id.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.status in ['Faol', 'Yakunlangan', 'Qoralama'];
+    }
+
+    function isValidScholarshipApplication(data) {
+      return data.keys().hasAll(['id', 'scholarshipId', 'studentId', 'studentName', 'status', 'createdAt'])
+        && data.id is string && data.id.size() <= 150
+        && data.scholarshipId is string && data.scholarshipId.size() <= 128
+        && data.studentId is string && data.studentId.size() <= 128
+        && data.status is string && data.status.size() >= 1 && data.status.size() <= 40
+        && (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 1000));
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['id', 'title', 'status', 'options', 'totalVotes', 'createdAt'])
+        && data.id is string && data.id.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.status in ['Faol', 'Yakunlangan', 'Qoralama']
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 12
+        && isNum(data.totalVotes) && data.totalVotes >= 0;
     }
 
     match /olympiadTests/{olympiadId} {
-      allow list: if true;
-      allow get: if isValidId(olympiadId);
-      allow create, update: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
+      allow read: if true;
+      allow create: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
+      allow update: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
       allow delete: if isValidId(olympiadId);
     }
 
     match /olympiadAttempts/{attemptId} {
-      allow list: if true;
-      allow get: if isValidId(attemptId);
-      allow create, update: if isValidId(attemptId) && isValidOlympiadAttempt(request.resource.data);
+      allow read: if true;
+      allow create: if isValidId(attemptId) && isValidOlympiadAttempt(request.resource.data);
+      allow update: if isValidId(attemptId) && isValidOlympiadAttempt(request.resource.data);
       allow delete: if isValidId(attemptId);
+    }
+
+    match /scholarships/{scholarshipId} {
+      allow read: if true;
+      allow create: if isValidId(scholarshipId) && isValidScholarship(request.resource.data);
+      allow update: if isValidId(scholarshipId) && isValidScholarship(request.resource.data);
+      allow delete: if isValidId(scholarshipId);
+    }
+
+    match /scholarshipApplications/{applicationId} {
+      allow read: if true;
+      allow create: if isValidId(applicationId) && isValidScholarshipApplication(request.resource.data);
+      allow update: if isValidId(applicationId) && isValidScholarshipApplication(request.resource.data);
+      allow delete: if isValidId(applicationId);
+    }
+
+    match /polls/{pollId} {
+      allow read: if true;
+      allow create: if isValidId(pollId) && isValidPoll(request.resource.data);
+      allow update: if isValidId(pollId) && isValidPoll(request.resource.data);
+      allow delete: if isValidId(pollId);
     }
 
     // Phone+Password role validation and security checks are enforced
@@ -48,4 +101,3 @@ service cloud.firestore {
     }
   }
 }
-

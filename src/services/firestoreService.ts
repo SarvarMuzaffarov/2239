@@ -16,6 +16,7 @@ import {
   getCountFromServer,
   onSnapshot,
   serverTimestamp,
+  runTransaction,
   type Unsubscribe,
   type QueryDocumentSnapshot,
   type DocumentData,
@@ -40,6 +41,9 @@ import type {
   ClubEnrollment,
   OlympiadTest,
   OlympiadAttempt,
+  ScholarshipProgram,
+  ScholarshipApplication,
+  PollItem,
 } from '../types';
 import { INITIAL_CLUBS_DATA } from '../data/initialClubsData';
 import {
@@ -4354,6 +4358,491 @@ export async function updateOlympiadAttemptsCertificateBatch(
     `${entries.length} ta ishtirokchi natijasiga rasmiy hujjat biriktirildi`
   );
 }
+
+export async function promoteOlympiadFinalists(
+  sourceOlympiad: Pick<OlympiadTest, 'id' | 'title'>,
+  targetOlympiadId: string,
+  qualifiedStudentIds: string[],
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(qualifiedStudentIds.filter(Boolean)));
+  const nowIso = new Date().toISOString();
+  const existing = offlineStore.getById('olympiadTests', targetOlympiadId) as OlympiadTest | undefined;
+  const patch = removeUndefinedFields({
+    stage: 2 as const,
+    parentOlympiadId: sourceOlympiad.id,
+    parentOlympiadTitle: sourceOlympiad.title,
+    qualifiedStudentIds: uniqueIds,
+    updatedAt: nowIso,
+  });
+  if (existing) {
+    offlineStore.saveItem('olympiadTests', { ...existing, ...patch });
+  }
+  await persistSetWithOutbox('olympiadTests', targetOlympiadId, patch, true, 8000);
+  await logAuditAction(
+    actor,
+    '2-bosqich finalistlari belgilandi',
+    'olympiads',
+    targetOlympiadId,
+    `«${sourceOlympiad.title}» natijalaridan ${uniqueIds.length} nafar talaba final bosqichiga o‘tkazildi.`
+  );
+}
+
+// ============================================================================
+// EVENT QR CHECK-IN (QUOTA-EFFICIENT SINGLE-WRITE ATTENDANCE)
+// ============================================================================
+
+export async function checkInStudentForEvent(
+  eventId: string,
+  studentId: string,
+  actor: { id: string; fullName: string; role: UserRole },
+  undo: boolean = false
+): Promise<{ checkedIn: boolean; studentName: string; alreadyCheckedIn?: boolean }> {
+  const nowIso = new Date().toISOString();
+  const cleanEventId = String(eventId || '').trim();
+  const cleanStudentId = String(studentId || '').trim();
+  if (!cleanEventId || !cleanStudentId) {
+    throw new Error('Tadbir yoki talaba identifikatori noto‘g‘ri.');
+  }
+
+  const localStudent = (offlineStore.get('students') as StudentProfile[]).find(
+    s => s.id === cleanStudentId || s.userId === cleanStudentId
+  );
+  const resolvedStudentId = localStudent?.id || cleanStudentId;
+  let studentName = localStudent?.fullName || '';
+
+  if (!studentName) {
+    try {
+      const stSnap = await getDoc(doc(db, 'students', resolvedStudentId));
+      if (stSnap.exists()) {
+        const stData = stSnap.data() as StudentProfile;
+        studentName = stData.fullName || '';
+      }
+    } catch {
+      // Offline cache fallback
+    }
+  }
+  if (!studentName) {
+    const localUser = (offlineStore.get('users') as UserAccount[]).find(u => u.id === resolvedStudentId);
+    studentName = localUser?.fullName || 'Talaba';
+  }
+
+  const eventRef = doc(db, 'events', cleanEventId);
+  let alreadyCheckedIn = false;
+
+  const localEv = offlineStore.getById('events', cleanEventId) as EventItem | undefined;
+  let nextCheckedInIds = Array.isArray(localEv?.checkedInIds) ? [...localEv.checkedInIds] : [];
+  let nextCheckedInMap: Record<string, string> = { ...(localEv?.checkedInMap || {}) };
+  let nextParticipantIds = Array.isArray(localEv?.participantIds) ? [...localEv.participantIds] : [];
+
+  try {
+    const evSnap = await withFirestoreTimeout(getDoc(eventRef), 5000);
+    if (evSnap.exists()) {
+      const evData = evSnap.data() as EventItem;
+      nextCheckedInIds = Array.isArray(evData.checkedInIds) ? [...evData.checkedInIds] : [];
+      nextCheckedInMap = { ...(evData.checkedInMap || {}) };
+      nextParticipantIds = Array.isArray(evData.participantIds) ? [...evData.participantIds] : [];
+    }
+  } catch {
+    // Use local state on transient network error
+  }
+
+  if (undo) {
+    nextCheckedInIds = nextCheckedInIds.filter(id => id !== resolvedStudentId);
+    delete nextCheckedInMap[resolvedStudentId];
+  } else {
+    alreadyCheckedIn = nextCheckedInIds.includes(resolvedStudentId);
+    if (!alreadyCheckedIn) {
+      nextCheckedInIds.push(resolvedStudentId);
+    }
+    if (!nextCheckedInMap[resolvedStudentId]) {
+      nextCheckedInMap[resolvedStudentId] = nowIso;
+    }
+    if (!nextParticipantIds.includes(resolvedStudentId)) {
+      nextParticipantIds.push(resolvedStudentId);
+    }
+  }
+
+  const eventPatch = removeUndefinedFields({
+    checkedInIds: nextCheckedInIds,
+    checkedInMap: nextCheckedInMap,
+    participantIds: nextParticipantIds,
+    updatedAt: nowIso,
+  });
+
+  if (localEv) {
+    offlineStore.saveItem('events', { ...localEv, ...eventPatch });
+  }
+  await persistSetWithOutbox('events', cleanEventId, eventPatch, true, 6000);
+
+  const regId = `${cleanEventId}_${resolvedStudentId}`;
+  const regPayload = removeUndefinedFields({
+    id: regId,
+    eventId: cleanEventId,
+    studentId: resolvedStudentId,
+    studentName,
+    ...(localStudent?.phone ? { studentPhone: localStudent.phone } : {}),
+    ...(localStudent?.course ? { studentCourse: localStudent.course } : {}),
+    ...(localStudent?.group ? { studentGroup: localStudent.group } : {}),
+    ...(localStudent?.facultyOrField ? { studentFaculty: localStudent.facultyOrField } : {}),
+    status: 'Tasdiqlangan' as const,
+    checkedIn: !undo,
+    ...(undo ? { checkedInAt: '', checkedInBy: '' } : { checkedInAt: nowIso, checkedInBy: actor.fullName }),
+    registeredAt: nowIso,
+  });
+  await persistSetWithOutbox('eventRegistrations', regId, regPayload, true, 5000);
+
+  await logAuditAction(
+    actor,
+    undo ? 'Tadbir davomati bekor qilindi' : 'Tadbir QR davomati tasdiqlandi',
+    'events',
+    cleanEventId,
+    `${studentName} (${resolvedStudentId})`
+  );
+
+  return { checkedIn: !undo, studentName, alreadyCheckedIn };
+}
+
+// ============================================================================
+// SCHOLARSHIPS & GRANTS MODULE (GOOGLE DRIVE PDF + ROLE-SCOPED APPLICATIONS)
+// ============================================================================
+
+export function subscribeScholarships(onUpdate: (items: ScholarshipProgram[]) => void): Unsubscribe {
+  const unsubLocal = offlineStore.subscribe('scholarships', list => {
+    const active = list.filter(s => !s.isDeleted);
+    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    onUpdate(active);
+  });
+
+  let unsubFirestore = () => {};
+  try {
+    const fsQuery = buildUnfilteredDeltaQuery('scholarships', 'all');
+    unsubFirestore = onSnapshot(
+      fsQuery,
+      (snapshot: any) => {
+        if (!snapshot.empty) {
+          const list: ScholarshipProgram[] = [];
+          snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ScholarshipProgram));
+          offlineStore.syncFromFirestore('scholarships', list);
+        }
+        if (!snapshot.metadata?.fromCache) {
+          markDeltaSynced('scholarships', 'all');
+        }
+      },
+      err => handleSubscriptionError('scholarships', err)
+    );
+  } catch (err) {
+    handleSubscriptionError('scholarships', err);
+  }
+
+  return () => {
+    unsubLocal();
+    unsubFirestore();
+  };
+}
+
+export async function createScholarship(
+  data: Omit<ScholarshipProgram, 'id' | 'createdAt' | 'updatedAt'>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<ScholarshipProgram> {
+  const ref = doc(collection(db, 'scholarships'));
+  const nowIso = new Date().toISOString();
+  const payload = removeUndefinedFields({
+    ...data,
+    id: ref.id,
+    createdBy: actor.id,
+    createdByName: actor.fullName,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }) as ScholarshipProgram;
+
+  offlineStore.saveItem('scholarships', payload);
+  await persistSetWithOutbox('scholarships', ref.id, payload, false, 6000);
+  await logAuditAction(actor, 'Stipendiya/grant dasturi yaratildi', 'scholarships', ref.id, payload.title);
+  return payload;
+}
+
+export async function updateScholarship(
+  id: string,
+  updates: Partial<ScholarshipProgram>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = offlineStore.getById('scholarships', id) as ScholarshipProgram | undefined;
+  const patch = removeUndefinedFields({ ...updates, updatedAt: nowIso });
+  if (existing) {
+    offlineStore.saveItem('scholarships', { ...existing, ...patch });
+  }
+  await persistSetWithOutbox('scholarships', id, patch, true, 6000);
+  await logAuditAction(actor, 'Stipendiya/grant dasturi yangilandi', 'scholarships', id, updates.title || existing?.title || id);
+}
+
+export async function deleteScholarship(
+  id: string,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  await softDeleteDocument('scholarships', id, 'Stipendiya dasturi', actor);
+}
+
+export function subscribeScholarshipApplications(
+  onUpdate: (items: ScholarshipApplication[]) => void,
+  scope?: SubscriptionScope
+): Unsubscribe {
+  const unsubLocal = offlineStore.subscribe('scholarshipApplications', list => {
+    let active = list.filter(a => !a.isDeleted);
+    if (scope?.role === 'student') {
+      const targetIds = new Set([scope.studentId, scope.userId].filter(Boolean));
+      active = active.filter(a => targetIds.has(a.studentId) || (a.studentUserId && targetIds.has(a.studentUserId)));
+    } else if (scope?.role !== 'admin' && scope?.role !== 'superAdmin') {
+      active = [];
+    }
+    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    onUpdate(active);
+  });
+
+  let unsubFirestore = () => {};
+  try {
+    let fsQuery: any;
+    let deltaKey: string | null = null;
+
+    if (scope?.role === 'student') {
+      const targetStudentId = scope.studentId || scope.userId;
+      if (!targetStudentId) return unsubLocal;
+      fsQuery = query(collection(db, 'scholarshipApplications'), where('studentId', '==', targetStudentId));
+    } else if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
+      deltaKey = 'all';
+      fsQuery = buildUnfilteredDeltaQuery('scholarshipApplications', deltaKey);
+    } else {
+      return unsubLocal;
+    }
+
+    unsubFirestore = onSnapshot(
+      fsQuery,
+      (snapshot: any) => {
+        if (!snapshot.empty) {
+          const list: ScholarshipApplication[] = [];
+          snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ScholarshipApplication));
+          offlineStore.syncFromFirestore('scholarshipApplications', list);
+        }
+        if (deltaKey && !snapshot.metadata?.fromCache) {
+          markDeltaSynced('scholarshipApplications', deltaKey);
+        }
+      },
+      err => handleSubscriptionError('scholarshipApplications', err)
+    );
+  } catch (err) {
+    handleSubscriptionError('scholarshipApplications', err);
+  }
+
+  return () => {
+    unsubLocal();
+    unsubFirestore();
+  };
+}
+
+export async function submitScholarshipApplication(
+  data: Omit<ScholarshipApplication, 'id' | 'createdAt' | 'updatedAt' | 'status'>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<ScholarshipApplication> {
+  const safeId = `${data.scholarshipId}_${data.studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
+  const nowIso = new Date().toISOString();
+  const payload = removeUndefinedFields({
+    ...data,
+    id: safeId,
+    status: 'Kutilmoqda' as const,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }) as ScholarshipApplication;
+
+  offlineStore.saveItem('scholarshipApplications', payload);
+  await persistSetWithOutbox('scholarshipApplications', safeId, payload, true, 8000);
+  await logAuditAction(actor, 'Stipendiya/grant arizasi yuborildi', 'scholarshipApplications', safeId, payload.scholarshipTitle);
+  return payload;
+}
+
+export async function reviewScholarshipApplication(
+  appId: string,
+  status: ScholarshipApplication['status'],
+  commissionScore: number | undefined,
+  reviewNotes: string,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = offlineStore.getById('scholarshipApplications', appId) as ScholarshipApplication | undefined;
+  const patch = removeUndefinedFields({
+    status,
+    ...(commissionScore !== undefined && Number.isFinite(commissionScore) ? { commissionScore } : {}),
+    reviewNotes: reviewNotes.trim(),
+    reviewedBy: actor.id,
+    reviewedByName: actor.fullName,
+    reviewedAt: nowIso,
+    updatedAt: nowIso,
+  });
+  if (existing) {
+    offlineStore.saveItem('scholarshipApplications', { ...existing, ...patch });
+  }
+  await persistSetWithOutbox('scholarshipApplications', appId, patch, true, 6000);
+  await logAuditAction(
+    actor,
+    'Stipendiya arizasi baholandi',
+    'scholarshipApplications',
+    appId,
+    `${existing?.studentName || appId} -> ${status}${commissionScore !== undefined ? ` (${commissionScore} ball)` : ''}`
+  );
+}
+
+// ============================================================================
+// POLLS & VOTING MODULE (QUOTA-SAFE SINGLE-DOC ATOMIC VOTES)
+// ============================================================================
+
+export function subscribePolls(onUpdate: (items: PollItem[]) => void): Unsubscribe {
+  const unsubLocal = offlineStore.subscribe('polls', list => {
+    const active = list.filter(p => !p.isDeleted);
+    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    onUpdate(active);
+  });
+
+  let unsubFirestore = () => {};
+  try {
+    const fsQuery = buildUnfilteredDeltaQuery('polls', 'all');
+    unsubFirestore = onSnapshot(
+      fsQuery,
+      (snapshot: any) => {
+        if (!snapshot.empty) {
+          const list: PollItem[] = [];
+          snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as PollItem));
+          offlineStore.syncFromFirestore('polls', list);
+        }
+        if (!snapshot.metadata?.fromCache) {
+          markDeltaSynced('polls', 'all');
+        }
+      },
+      err => handleSubscriptionError('polls', err)
+    );
+  } catch (err) {
+    handleSubscriptionError('polls', err);
+  }
+
+  return () => {
+    unsubLocal();
+    unsubFirestore();
+  };
+}
+
+export async function createPoll(
+  data: Omit<PollItem, 'id' | 'createdAt' | 'updatedAt' | 'totalVotes' | 'voterVotes'>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<PollItem> {
+  const ref = doc(collection(db, 'polls'));
+  const nowIso = new Date().toISOString();
+  const payload = removeUndefinedFields({
+    ...data,
+    id: ref.id,
+    totalVotes: 0,
+    voterVotes: {},
+    createdBy: actor.id,
+    createdByName: actor.fullName,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }) as PollItem;
+
+  offlineStore.saveItem('polls', payload);
+  await persistSetWithOutbox('polls', ref.id, payload, false, 6000);
+  await logAuditAction(actor, 'Yangi so‘rovnoma yaratildi', 'polls', ref.id, payload.title);
+  return payload;
+}
+
+export async function updatePoll(
+  id: string,
+  updates: Partial<PollItem>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = offlineStore.getById('polls', id) as PollItem | undefined;
+  const patch = removeUndefinedFields({ ...updates, updatedAt: nowIso });
+  if (existing) {
+    offlineStore.saveItem('polls', { ...existing, ...patch });
+  }
+  await persistSetWithOutbox('polls', id, patch, true, 6000);
+  await logAuditAction(actor, 'So‘rovnoma yangilandi', 'polls', id, updates.title || existing?.title || id);
+}
+
+export async function deletePoll(
+  id: string,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<void> {
+  await softDeleteDocument('polls', id, 'So‘rovnoma', actor);
+}
+
+export async function castPollVote(
+  pollId: string,
+  voterKey: string,
+  selectedOptionIds: string[]
+): Promise<PollItem> {
+  const uniqueOptIds = Array.from(new Set(selectedOptionIds.filter(Boolean)));
+  if (!voterKey || uniqueOptIds.length === 0) {
+    throw new Error('Kamida bitta javob variantini tanlang.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const pollRef = doc(db, 'polls', pollId);
+
+  const applyLocalVote = (base: PollItem): PollItem => {
+    const existingMap = { ...(base.voterVotes || {}) };
+    if (Array.isArray(existingMap[voterKey]) && existingMap[voterKey].length > 0) {
+      throw new Error('Siz ushbu so‘rovnomada allaqachon ovoz bergansiz.');
+    }
+    if (base.status !== 'Faol') {
+      throw new Error('Ushbu so‘rovnoma yakunlangan.');
+    }
+    if (base.closesAt && Date.parse(base.closesAt) < Date.now()) {
+      throw new Error('Ovoz berish muddati yakunlangan.');
+    }
+    const chosen = base.allowMultiple ? uniqueOptIds : [uniqueOptIds[0]];
+    const chosenSet = new Set(chosen);
+    const nextOptions = (base.options || []).map(opt =>
+      chosenSet.has(opt.id) ? { ...opt, votes: (Number(opt.votes) || 0) + 1 } : opt
+    );
+    return {
+      ...base,
+      options: nextOptions,
+      totalVotes: (Number(base.totalVotes) || 0) + 1,
+      voterVotes: { ...existingMap, [voterKey]: chosen },
+      updatedAt: nowIso,
+    };
+  };
+
+  try {
+    const updatedPoll = await withFirestoreTimeout(
+      runTransaction(db, async tx => {
+        const snap = await tx.get(pollRef);
+        if (!snap.exists()) {
+          throw new Error('So‘rovnoma topilmadi.');
+        }
+        const current = { id: snap.id, ...snap.data() } as PollItem;
+        const next = applyLocalVote(current);
+        tx.set(pollRef, removeUndefinedFields(next), { merge: true });
+        return next;
+      }),
+      8000,
+      'Ovozni saqlashda vaqt tugadi.'
+    );
+    offlineStore.saveItem('polls', updatedPoll);
+    return updatedPoll;
+  } catch (err: any) {
+    if (isQuotaOrOfflineError(err)) {
+      const local = offlineStore.getById('polls', pollId) as PollItem | undefined;
+      if (local) {
+        const next = applyLocalVote(local);
+        offlineStore.saveItem('polls', next);
+        await persistSetWithOutbox('polls', pollId, removeUndefinedFields(next), true, 5000);
+        return next;
+      }
+    }
+    throw err;
+  }
+}
+
 
 
 

@@ -16,6 +16,9 @@ import type {
   TopStudentAssignment,
   OlympiadTest,
   OlympiadAttempt,
+  ScholarshipProgram,
+  ScholarshipApplication,
+  PollItem,
 } from '../types';
 import { INITIAL_CLUBS_DATA } from '../data/initialClubsData';
 import { normalizePhone } from './crypto';
@@ -35,6 +38,9 @@ interface StoreData {
   clubEnrollments: ClubEnrollment[];
   olympiadTests: OlympiadTest[];
   olympiadAttempts: OlympiadAttempt[];
+  scholarships: ScholarshipProgram[];
+  scholarshipApplications: ScholarshipApplication[];
+  polls: PollItem[];
 }
 
 type CollectionKey = keyof StoreData;
@@ -136,6 +142,9 @@ class OfflineStore {
       clubEnrollments: [],
       olympiadTests: [],
       olympiadAttempts: [],
+      scholarships: [],
+      scholarshipApplications: [],
+      polls: [],
     };
 
     // 2. Asynchronously hydrate from IndexedDB for any newer locally saved items
@@ -185,6 +194,9 @@ class OfflineStore {
       'clubEnrollments',
       'olympiadTests',
       'olympiadAttempts',
+      'scholarships',
+      'scholarshipApplications',
+      'polls',
     ];
 
     for (const col of collections) {
@@ -486,6 +498,9 @@ class OfflineStore {
       clubEnrollments: [],
       olympiadTests: [],
       olympiadAttempts: [],
+      scholarships: [],
+      scholarshipApplications: [],
+      polls: [],
     };
     for (const key of Object.keys(this.data) as CollectionKey[]) {
       this.persistCollection(key);

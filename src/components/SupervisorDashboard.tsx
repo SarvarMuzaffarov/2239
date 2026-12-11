@@ -20,11 +20,16 @@ import {
   Check,
   X,
   BookOpen,
+  Vote,
 } from 'lucide-react';
 import { EmptyState } from './EmptyState';
 import { ProfilePhotoUploader } from './ProfilePhotoUploader';
 import { ClubsScheduleView } from './ClubsScheduleView';
 import { OlympiadsSection } from './olympiad/OlympiadsSection';
+
+const PollsSection = React.lazy(() =>
+  import('./polls/PollsSection').then(m => ({ default: m.PollsSection }))
+);
 import {
   updateSupervisorSelfProfilePhoto,
   updateProjectStatus,
@@ -48,6 +53,7 @@ import type {
   ClubEnrollment,
   OlympiadTest,
   OlympiadAttempt,
+  PollItem,
 } from '../types';
 
 interface Props {
@@ -63,6 +69,7 @@ interface Props {
   enrollments?: ClubEnrollment[];
   olympiads?: OlympiadTest[];
   olympiadAttempts?: OlympiadAttempt[];
+  polls?: PollItem[];
   initialTab?: TabType | null;
   focusedOlympiadId?: string | null;
   onClearFocusedOlympiad?: () => void;
@@ -72,7 +79,7 @@ interface Props {
   onUpdateCurrentUser?: (updated: UserAccount) => void;
 }
 
-type TabType = 'profile' | 'students' | 'projects' | 'startups' | 'achievements' | 'olympiads' | 'clubs';
+type TabType = 'profile' | 'students' | 'projects' | 'startups' | 'achievements' | 'olympiads' | 'clubs' | 'polls';
 
 export const SupervisorDashboard: React.FC<Props> = ({
   currentUser,
@@ -87,6 +94,7 @@ export const SupervisorDashboard: React.FC<Props> = ({
   enrollments = [],
   olympiads = [],
   olympiadAttempts = [],
+  polls = [],
   initialTab = null,
   focusedOlympiadId = null,
   onClearFocusedOlympiad,
@@ -327,6 +335,7 @@ export const SupervisorDashboard: React.FC<Props> = ({
             <option value="achievements">🏆 Yutuqlar ({myAchievements.length})</option>
             <option value="olympiads">🎯 Online Olimpiadalar ({publishedOlympiadsCount})</option>
             <option value="clubs">📚 To‘garaklar jadvali ({clubs.length})</option>
+            <option value="polls">🗳️ So‘rovnomalar ({polls.filter(p => !p.isDeleted && p.status === 'Faol').length})</option>
             <option value="profile">👤 Profil ma'lumotlarim</option>
           </select>
         </div>
@@ -341,6 +350,7 @@ export const SupervisorDashboard: React.FC<Props> = ({
           { id: 'achievements', label: `Yutuqlar (${myAchievements.length})`, icon: Trophy },
           { id: 'olympiads', label: `Online Olimpiada (${publishedOlympiadsCount})`, icon: GraduationCap },
           { id: 'clubs', label: `To‘garaklar (${clubs.length})`, icon: BookOpen },
+          { id: 'polls', label: `So‘rovnomalar (${polls.filter(p => !p.isDeleted && p.status === 'Faol').length})`, icon: Vote },
           { id: 'profile', label: 'Profil ma\'lumotlarim', icon: User },
         ].map(tab => {
           const Icon = tab.icon;
@@ -873,6 +883,19 @@ export const SupervisorDashboard: React.FC<Props> = ({
             currentUser={currentUser}
             canManage={false}
           />
+        </div>
+      )}
+
+      {/* POLLS TAB */}
+      {activeTab === 'polls' && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Yuklanmoqda...</div>}>
+            <PollsSection
+              currentUser={currentUser}
+              polls={polls}
+              onNotify={(t, m) => onNotify?.(t, m)}
+            />
+          </React.Suspense>
         </div>
       )}
 

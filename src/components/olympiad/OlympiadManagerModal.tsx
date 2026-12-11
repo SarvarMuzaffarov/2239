@@ -38,9 +38,11 @@ import {
   createOlympiadTest,
   updateOlympiadTest,
 } from '../../services/firestoreService';
+import { ScientificFormula, FORMULA_SNIPPETS } from '../ScientificFormula';
 import type {
   EventItem,
   OlympiadQuestion,
+  OlympiadQuestionType,
   OlympiadTest,
   UserAccount,
 } from '../../types';
@@ -48,6 +50,11 @@ import type {
 interface OlympiadManagerModalProps {
   isOpen: boolean;
   editingOlympiad: OlympiadTest | null;
+  allOlympiads?: OlympiadTest[];
+  prefillStage2?: {
+    parentOlympiad: OlympiadTest;
+    qualifiedStudentIds: string[];
+  } | null;
   events: EventItem[];
   currentUser: UserAccount;
   onClose: () => void;
@@ -71,11 +78,16 @@ const SUBJECT_PRESETS = [
 function createEmptyQuestion(index: number): OlympiadQuestion {
   return {
     id: `q_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`,
+    questionType: 'choice',
     text: '',
     formula: '',
     imageUrl: '',
     options: ['', '', '', ''],
     correctIndex: 0,
+    acceptedAnswers: [],
+    numericTolerance: 0,
+    caseSensitive: false,
+    answerPlaceholder: '',
     points: 2,
     explanation: '',
   };
@@ -90,6 +102,8 @@ function toDatetimeLocalValue(iso?: string, offsetHours: number = 0): string {
 export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
   isOpen,
   editingOlympiad,
+  allOlympiads = [],
+  prefillStage2 = null,
   events,
   currentUser,
   onClose,
@@ -105,6 +119,9 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
   const [mode, setMode] = useState<'official' | 'practice'>('official');
   const [status, setStatus] = useState<'Qoralama' | 'Faol' | 'Yakunlangan'>('Faol');
   const [eventId, setEventId] = useState('');
+  const [olympiadStage, setOlympiadStage] = useState<1 | 2>(1);
+  const [parentOlympiadId, setParentOlympiadId] = useState('');
+  const [qualifiedStudentIds, setQualifiedStudentIds] = useState<string[]>([]);
   const [startTime, setStartTime] = useState(() => toDatetimeLocalValue(undefined, 0));
   const [endTime, setEndTime] = useState(() => toDatetimeLocalValue(undefined, 48));
   const [durationMinutes, setDurationMinutes] = useState<number>(45);
@@ -168,6 +185,9 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       setMode(editingOlympiad.mode || 'official');
       setStatus(editingOlympiad.status || 'Faol');
       setEventId(editingOlympiad.eventId || '');
+      setOlympiadStage(editingOlympiad.stage === 2 ? 2 : 1);
+      setParentOlympiadId(editingOlympiad.parentOlympiadId || '');
+      setQualifiedStudentIds(editingOlympiad.qualifiedStudentIds || []);
       setStartTime(toDatetimeLocalValue(editingOlympiad.startTime, 0));
       setEndTime(toDatetimeLocalValue(editingOlympiad.endTime, 48));
       setDurationMinutes(editingOlympiad.durationMinutes || 45);
@@ -184,6 +204,40 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       setEligibleDirections(editingOlympiad.eligibleDirections || []);
 
       loadExistingBank(editingOlympiad);
+    } else if (prefillStage2) {
+      const parent = prefillStage2.parentOlympiad;
+      setDraftOlympiadId(`oly_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+      setTitle(`${parent.title} — 2-bosqich (Final)`);
+      if (SUBJECT_PRESETS.includes(parent.subject)) {
+        setSubject(parent.subject);
+        setCustomSubject('');
+      } else {
+        setSubject('Boshqa fan');
+        setCustomSubject(parent.subject || '');
+      }
+      setDescription(`«${parent.title}» 1-bosqich saralashidan muvaffaqiyatli o‘tgan finalchilar uchun yakuniy bosqich.`);
+      setMode('official');
+      setStatus('Faol');
+      setEventId(parent.eventId || '');
+      setOlympiadStage(2);
+      setParentOlympiadId(parent.id);
+      setQualifiedStudentIds(prefillStage2.qualifiedStudentIds || []);
+      setStartTime(toDatetimeLocalValue(undefined, 1));
+      setEndTime(toDatetimeLocalValue(undefined, 72));
+      setDurationMinutes(parent.durationMinutes || 60);
+      setMaxAttempts(1);
+      setPassingScorePercent(parent.passingScorePercent ?? 60);
+      setShuffleQuestions(true);
+      setShuffleOptions(true);
+      setShowResultAfterSubmit(true);
+      setShowCorrectAnswersAfterEnd(false);
+      setAntiCheatEnabled(true);
+      setMaxTabSwitches(3);
+      setRequireFullscreen(false);
+      setEligibleCourses(parent.eligibleCourses || []);
+      setEligibleDirections(parent.eligibleDirections || []);
+      setQuestions([createEmptyQuestion(1)]);
+      setIsLoadingBank(false);
     } else {
       setDraftOlympiadId(`oly_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
       setTitle('');
@@ -193,6 +247,9 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
       setMode('official');
       setStatus('Faol');
       setEventId('');
+      setOlympiadStage(1);
+      setParentOlympiadId('');
+      setQualifiedStudentIds([]);
       setStartTime(toDatetimeLocalValue(undefined, 0));
       setEndTime(toDatetimeLocalValue(undefined, 72));
       setDurationMinutes(45);
@@ -212,14 +269,18 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
     }
     setCopiedShareLink(false);
     setCopiedTelegramPost(false);
-  }, [isOpen, editingOlympiad]);
+  }, [isOpen, editingOlympiad, prefillStage2]);
 
   if (!isOpen) return null;
 
   const totalPointsPreview = questions.reduce((sum, q) => sum + (Number(q.points) || 1), 0);
-  const validQuestionsCount = questions.filter(
-    q => q.text.trim() && q.options.filter(o => o.trim()).length >= 2
-  ).length;
+  const validQuestionsCount = questions.filter(q => {
+    if (!q.text.trim()) return false;
+    if (q.questionType === 'short_answer') {
+      return (q.acceptedAnswers || []).some(a => a.trim().length > 0);
+    }
+    return q.options.filter(o => o.trim()).length >= 2;
+  }).length;
 
   const handleToggleCourse = (c: number) => {
     setEligibleCourses(prev =>
@@ -317,6 +378,37 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
         const qText = String(row.Savol || row.savol || row.Question || row.question || '').trim();
         if (!qText) return;
 
+        const rawType = String(row.Savol_turi || row['Savol turi'] || row.Type || row.type || '').trim().toLowerCase();
+        const rawShortAns = String(row.Qisqa_javob || row['Qisqa javob'] || row.ShortAnswer || '').trim();
+        const isShort = rawType.includes('short') || rawType.includes('qisqa') || (rawShortAns.length > 0 && !row.A && !row.B);
+
+        const pts = Number(row.Ball ?? row.ball ?? row.Points ?? 2);
+        const formula = String(row.Formula ?? row.formula ?? '').trim() || undefined;
+        const explanation = String(row.Izoh ?? row.izoh ?? row.Explanation ?? '').trim() || undefined;
+
+        if (isShort) {
+          const accepted = rawShortAns
+            .split(/[|;]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+          if (accepted.length === 0) return;
+          const tolVal = Number(row.Xatolik ?? row.Tolerance ?? 0);
+          imported.push({
+            id: `imp_${Date.now()}_${idx}`,
+            questionType: 'short_answer',
+            text: qText,
+            formula,
+            options: [],
+            correctIndex: 0,
+            acceptedAnswers: accepted,
+            numericTolerance: Number.isFinite(tolVal) && tolVal > 0 ? tolVal : 0,
+            caseSensitive: false,
+            points: Number.isFinite(pts) && pts > 0 ? pts : 2,
+            explanation,
+          });
+          return;
+        }
+
         const opts = [
           String(row.A ?? row.a ?? row['Variant A'] ?? '').trim(),
           String(row.B ?? row.b ?? row['Variant B'] ?? '').trim(),
@@ -346,15 +438,15 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
         let correctIdx = letterMap[rawAns] ?? 0;
         if (correctIdx >= opts.length) correctIdx = 0;
 
-        const pts = Number(row.Ball ?? row.ball ?? row.Points ?? 2);
         imported.push({
           id: `imp_${Date.now()}_${idx}`,
+          questionType: 'choice',
           text: qText,
-          formula: String(row.Formula ?? row.formula ?? '').trim() || undefined,
+          formula,
           options: opts,
           correctIndex: correctIdx,
           points: Number.isFinite(pts) && pts > 0 ? pts : 2,
-          explanation: String(row.Izoh ?? row.izoh ?? row.Explanation ?? '').trim() || undefined,
+          explanation,
         });
       });
 
@@ -400,16 +492,44 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
       if (!q.text.trim()) continue;
-      const markedOpt = (q.options[q.correctIndex] || '').trim();
-      if (!markedOpt) {
-        setStepTab('questions');
-        onNotify('error', `${i + 1}-savolda to‘g‘ri javob sifatida bo‘sh variant belgilangan!`);
-        return;
+      if (q.questionType === 'short_answer') {
+        const hasAns = (q.acceptedAnswers || []).some(a => a.trim().length > 0);
+        if (!hasAns) {
+          setStepTab('questions');
+          onNotify('error', `${i + 1}-savol (qisqa javob) uchun kamida 1 ta to‘g‘ri javob kiriting!`);
+          return;
+        }
+      } else {
+        const markedOpt = (q.options[q.correctIndex] || '').trim();
+        if (!markedOpt) {
+          setStepTab('questions');
+          onNotify('error', `${i + 1}-savolda to‘g‘ri javob sifatida bo‘sh variant belgilangan!`);
+          return;
+        }
       }
     }
 
     const cleanedQuestions: OlympiadQuestion[] = questions
       .map((q, idx) => {
+        if (q.questionType === 'short_answer') {
+          const accepted = (q.acceptedAnswers || []).map(a => a.trim()).filter(Boolean);
+          return {
+            id: q.id || `q_${idx + 1}`,
+            questionType: 'short_answer' as OlympiadQuestionType,
+            text: q.text.trim(),
+            ...(q.formula?.trim() ? { formula: q.formula.trim() } : {}),
+            ...(q.imageUrl?.trim() ? { imageUrl: q.imageUrl.trim() } : {}),
+            options: [],
+            correctIndex: 0,
+            acceptedAnswers: accepted,
+            numericTolerance: Math.max(0, Number(q.numericTolerance) || 0),
+            caseSensitive: Boolean(q.caseSensitive),
+            ...(q.answerPlaceholder?.trim() ? { answerPlaceholder: q.answerPlaceholder.trim() } : {}),
+            points: Number(q.points) > 0 ? Number(q.points) : 1,
+            ...(q.explanation?.trim() ? { explanation: q.explanation.trim() } : {}),
+          };
+        }
+
         const nonEmptyWithIdx = q.options
           .map((o, oIdx) => ({ text: o.trim(), oIdx }))
           .filter(item => item.text.length > 0);
@@ -419,6 +539,7 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
           mappedCorrect >= 0 ? mappedCorrect : Math.max(0, Math.min(cleanOpts.length - 1, q.correctIndex));
         return {
           id: q.id || `q_${idx + 1}`,
+          questionType: 'choice' as OlympiadQuestionType,
           text: q.text.trim(),
           ...(q.formula?.trim() ? { formula: q.formula.trim() } : {}),
           ...(q.imageUrl?.trim() ? { imageUrl: q.imageUrl.trim() } : {}),
@@ -428,11 +549,14 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
           ...(q.explanation?.trim() ? { explanation: q.explanation.trim() } : {}),
         };
       })
-      .filter(q => q.text.length > 0 && q.options.length >= 2);
+      .filter(q =>
+        q.text.length > 0 &&
+        (q.questionType === 'short_answer' ? (q.acceptedAnswers?.length || 0) >= 1 : q.options.length >= 2)
+      );
 
     if (cleanedQuestions.length === 0) {
       setStepTab('questions');
-      onNotify('error', 'Kamida 1 ta to‘liq savol va 2 ta javob varianti kiriting.');
+      onNotify('error', 'Kamida 1 ta to‘liq savol (variantli yoki qisqa javobli) kiriting.');
       return;
     }
 
@@ -443,6 +567,7 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
 
       const startIso = startTime ? new Date(startTime).toISOString() : new Date().toISOString();
       const endIso = endTime ? new Date(endTime).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString();
+      const parentObj = parentOlympiadId ? allOlympiads.find(o => o.id === parentOlympiadId) : undefined;
 
       const testPayload = {
         title: cleanTitle,
@@ -450,6 +575,10 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
         description: description.trim() || `${finalSubject} bo‘yicha online fan olimpiadasi.`,
         mode,
         status,
+        stage: olympiadStage,
+        ...(olympiadStage === 2 && parentOlympiadId ? { parentOlympiadId } : { parentOlympiadId: '' }),
+        ...(olympiadStage === 2 && parentObj ? { parentOlympiadTitle: parentObj.title } : {}),
+        ...(olympiadStage === 2 ? { qualifiedStudentIds } : { qualifiedStudentIds: [] }),
         ...(eventId ? { eventId } : {}),
         startTime: startIso,
         endTime: endIso,
@@ -736,6 +865,65 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
                         ))}
                     </select>
                   </div>
+                </div>
+
+                {/* 2-Stage Olympiad Settings */}
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Olimpiada bosqichi
+                      </label>
+                      <select
+                        value={olympiadStage}
+                        onChange={e => setOlympiadStage(Number(e.target.value) === 2 ? 2 : 1)}
+                        className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                      >
+                        <option value={1}>1-bosqich (Saralash bosqichi)</option>
+                        <option value={2}>2-bosqich (Final — faqat saralanganlar)</option>
+                      </select>
+                    </div>
+
+                    {olympiadStage === 2 && (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          1-bosqich manba olimpiadasi
+                        </label>
+                        <select
+                          value={parentOlympiadId}
+                          onChange={e => setParentOlympiadId(e.target.value)}
+                          className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                        >
+                          <option value="">Bog‘lanmagan (ixtiyoriy)</option>
+                          {allOlympiads
+                            .filter(o => !o.isDeleted && o.id !== editingOlympiad?.id && (o.stage || 1) === 1)
+                            .map(o => (
+                              <option key={o.id} value={o.id}>
+                                {o.title}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {olympiadStage === 2 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1 border-t border-slate-200">
+                      <span className="tabular-nums">
+                        Finalga ruxsat olgan talabalar: <strong className="text-blue-900">{qualifiedStudentIds.length} nafar</strong>
+                        {qualifiedStudentIds.length === 0 && ' (Reyting oynasidan Top talabalarni o‘tkazing)'}
+                      </span>
+                      {qualifiedStudentIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setQualifiedStudentIds([])}
+                          className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                        >
+                          Ro‘yxatni tozalash
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Security & Behavior Toggles */}
@@ -1070,16 +1258,38 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {questions.map((q, qIdx) => (
+                  {questions.map((q, qIdx) => {
+                    const isShortAnswer = q.questionType === 'short_answer';
+                    return (
                     <div
                       key={q.id}
                       className="p-4 sm:p-5 rounded-xl border border-slate-200 bg-white space-y-3"
                     >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
                           <span className="text-sm font-bold text-slate-900 tabular-nums">
                             {qIdx + 1}-savol
                           </span>
+                          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+                            <button
+                              type="button"
+                              onClick={() => handleQuestionChange(qIdx, { questionType: 'choice' })}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                !isShortAnswer ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Test varianti (A-D)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuestionChange(qIdx, { questionType: 'short_answer' })}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                isShortAnswer ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Qisqa javob (Son/Matn)
+                            </button>
+                          </div>
                           <div className="flex items-center gap-1.5 text-xs text-slate-600">
                             <span>Ball:</span>
                             <input
@@ -1115,62 +1325,163 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
                         />
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <input
-                          type="text"
-                          value={q.formula || ''}
-                          onChange={e => handleQuestionChange(qIdx, { formula: e.target.value })}
-                          placeholder="Formula (ixtiyoriy, masalan: H₂SO₄ + 2NaOH)"
-                          className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
-                        />
-                        <input
-                          type="text"
-                          value={q.imageUrl || ''}
-                          onChange={e => handleQuestionChange(qIdx, { imageUrl: e.target.value })}
-                          placeholder="Rasm havolasi (ixtiyoriy)"
-                          className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
-                        />
+                      {/* Formula builder & image link */}
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <input
+                            type="text"
+                            value={q.formula || ''}
+                            onChange={e => handleQuestionChange(qIdx, { formula: e.target.value })}
+                            placeholder="Formula (masalan: H_{2}SO_{4} + 2NaOH -> Na_{2}SO_{4})"
+                            className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+                          />
+                          <input
+                            type="text"
+                            value={q.imageUrl || ''}
+                            onChange={e => handleQuestionChange(qIdx, { imageUrl: e.target.value })}
+                            placeholder="Rasm havolasi (ixtiyoriy)"
+                            className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+                          />
+                        </div>
+
+                        {/* Quick scientific formula snippet buttons + live preview */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-400 mr-1">Belgilar:</span>
+                          {FORMULA_SNIPPETS.map(snip => (
+                            <button
+                              key={snip.label}
+                              type="button"
+                              title={snip.title}
+                              onClick={() =>
+                                handleQuestionChange(qIdx, {
+                                  formula: `${q.formula || ''}${q.formula ? ' ' : ''}${snip.snippet}`,
+                                })
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-900 border border-slate-200 rounded-md cursor-pointer"
+                            >
+                              {snip.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {q.formula?.trim() && (
+                          <div className="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 flex items-center gap-2">
+                            <span className="text-[11px] text-slate-400 shrink-0">Ko‘rinishi:</span>
+                            <ScientificFormula formula={q.formula} />
+                          </div>
+                        )}
                       </div>
 
-                      {/* 4 Answer Options */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {q.options.map((opt, optIdx) => {
-                          const letter = String.fromCharCode(65 + optIdx);
-                          const isCorrect = q.correctIndex === optIdx;
-                          return (
-                            <div
-                              key={optIdx}
-                              className={`flex items-center gap-2 p-2 rounded-xl border transition-colors ${
-                                isCorrect
-                                  ? 'border-emerald-500 bg-emerald-50/50'
-                                  : 'border-slate-200 bg-slate-50/50'
-                              }`}
-                            >
+                      {isShortAnswer ? (
+                        <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/40 space-y-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-800 mb-1">
+                              To‘g‘ri javob variantlari (bir nechta bo‘lsa <code className="px-1 bg-white rounded border border-slate-200">|</code> bilan ajrating) *
+                            </label>
+                            <input
+                              type="text"
+                              value={(q.acceptedAnswers || []).join(' | ')}
+                              onChange={e =>
+                                handleQuestionChange(qIdx, {
+                                  acceptedAnswers: e.target.value
+                                    .split('|')
+                                    .map(part => part.trim()),
+                                })
+                              }
+                              placeholder="Masalan: 44.8 | 44,8   yoki   suv | H2O"
+                              className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+                            />
+                            <p className="text-[11px] text-slate-500 mt-1">
+                              Sonli javoblarda nuqta va vergul (44.8 va 44,8) hamda bo‘shliqlar avtomatik bir xil qabul qilinadi.
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Sonli xatolik (±)
+                              </label>
                               <input
-                                type="radio"
-                                name={`correct_${q.id}`}
-                                checked={isCorrect}
-                                onChange={() => handleQuestionChange(qIdx, { correctIndex: optIdx })}
-                                title="To‘g‘ri javob sifatida belgilash"
-                                className="w-4 h-4 accent-emerald-700 shrink-0 cursor-pointer"
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={q.numericTolerance ?? 0}
+                                onChange={e =>
+                                  handleQuestionChange(qIdx, {
+                                    numericTolerance: Math.max(0, Number(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg tabular-nums"
                               />
-                              <span className="text-xs font-bold text-slate-500 w-4 shrink-0">
-                                {letter})
-                              </span>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Katak yozuvi (placeholder)
+                              </label>
                               <input
                                 type="text"
-                                value={opt}
-                                onChange={e => handleOptionChange(qIdx, optIdx, e.target.value)}
-                                placeholder={`${letter} varianti...`}
-                                className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-slate-900 focus:outline-none"
+                                value={q.answerPlaceholder || ''}
+                                onChange={e =>
+                                  handleQuestionChange(qIdx, { answerPlaceholder: e.target.value })
+                                }
+                                placeholder="Masalan: Javobni litrda yozing..."
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
                               />
-                              {isCorrect && (
-                                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                              )}
                             </div>
-                          );
-                        })}
-                      </div>
+                            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-4">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(q.caseSensitive)}
+                                onChange={e =>
+                                  handleQuestionChange(qIdx, { caseSensitive: e.target.checked })
+                                }
+                                className="w-4 h-4 accent-blue-900"
+                              />
+                              <span>Katta/kichik harf farqlansin</span>
+                            </label>
+                          </div>
+                        </div>
+                      ) : (
+                        /* 4 Answer Options */
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {q.options.map((opt, optIdx) => {
+                            const letter = String.fromCharCode(65 + optIdx);
+                            const isCorrect = q.correctIndex === optIdx;
+                            return (
+                              <div
+                                key={optIdx}
+                                className={`flex items-center gap-2 p-2 rounded-xl border transition-colors ${
+                                  isCorrect
+                                    ? 'border-emerald-500 bg-emerald-50/50'
+                                    : 'border-slate-200 bg-slate-50/50'
+                                }`}
+                              >
+                                <input
+                                  type="radio"
+                                  name={`correct_${q.id}`}
+                                  checked={isCorrect}
+                                  onChange={() => handleQuestionChange(qIdx, { correctIndex: optIdx })}
+                                  title="To‘g‘ri javob sifatida belgilash"
+                                  className="w-4 h-4 accent-emerald-700 shrink-0 cursor-pointer"
+                                />
+                                <span className="text-xs font-bold text-slate-500 w-4 shrink-0">
+                                  {letter})
+                                </span>
+                                <input
+                                  type="text"
+                                  value={opt}
+                                  onChange={e => handleOptionChange(qIdx, optIdx, e.target.value)}
+                                  placeholder={`${letter} varianti...`}
+                                  className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-slate-900 focus:outline-none"
+                                />
+                                {isCorrect && (
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       <input
                         type="text"
@@ -1180,7 +1491,8 @@ export const OlympiadManagerModal: React.FC<OlympiadManagerModalProps> = ({
                         className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
                       />
                     </div>
-                  ))}
+                  );
+                  })}
 
                   <button
                     type="button"

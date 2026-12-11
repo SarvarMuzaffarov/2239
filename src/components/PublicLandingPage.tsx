@@ -43,6 +43,7 @@ import type {
   ClubItem,
   ClubEnrollment,
   OlympiadTest,
+  PollItem,
 } from '../types';
 import { hasPermission } from '../lib/permissions';
 import { DIRECTIONS, canonicalizeDirection } from '../constants/directions';
@@ -50,6 +51,7 @@ import { getShareUrl, shareToTelegram, copyShareLink, shareOlympiadToTelegram } 
 import { getOlympiadPhase, formatOlympiadDateTime } from '../lib/olympiadApi';
 import { AutoLinkedText } from './AutoLinkedText';
 import { ClubsScheduleView } from './ClubsScheduleView';
+import { PollsSection } from './polls/PollsSection';
 
 interface Props {
   students: StudentProfile[];
@@ -62,6 +64,7 @@ interface Props {
   clubs?: ClubItem[];
   enrollments?: ClubEnrollment[];
   olympiadTests?: OlympiadTest[];
+  polls?: PollItem[];
   isLoading: boolean;
   currentUser: UserAccount | null;
   onOpenLogin: () => void;
@@ -91,6 +94,7 @@ export const PublicLandingPage: React.FC<Props> = ({
   clubs = [],
   enrollments = [],
   olympiadTests = [],
+  polls = [],
   isLoading,
   currentUser,
   onOpenLogin,
@@ -1602,6 +1606,16 @@ export const PublicLandingPage: React.FC<Props> = ({
           )}
         </section>
       )}
+
+      {/* PUBLIC POLLS (Rendered only if active public polls exist) */}
+      <section id="sorovnomalar" className="scroll-mt-20">
+        <PollsSection
+          currentUser={currentUser}
+          polls={polls}
+          isPublicContext={true}
+          onNotify={onNotify}
+        />
+      </section>
 
       {/* ========================================================================= */}
       {/* 8. PLATFORMA HAQIDA / UNIVERSITY HIGHLIGHTS */}

@@ -50,6 +50,7 @@ import {
   Sparkles,
   UserPlus,
   BookOpen,
+  Vote,
 } from 'lucide-react';
 import { offlineStore } from '../lib/offlineStore';
 import { uploadPdfDocument } from '../lib/storage';
@@ -70,6 +71,14 @@ import { PortfolioExportModal } from './PortfolioExportModal';
 import { ClubsScheduleView } from './ClubsScheduleView';
 import { ClubManageModal } from './ClubManageModal';
 import { OlympiadsSection } from './olympiad/OlympiadsSection';
+import { EventQrCheckInModal } from './EventQrCheckInModal';
+
+const ScholarshipsSection = React.lazy(() =>
+  import('./scholarships/ScholarshipsSection').then(m => ({ default: m.ScholarshipsSection }))
+);
+const PollsSection = React.lazy(() =>
+  import('./polls/PollsSection').then(m => ({ default: m.PollsSection }))
+);
 import { hasPermission } from '../lib/permissions';
 import {
   createClub,
@@ -146,6 +155,9 @@ import type {
   ClubEnrollment,
   OlympiadTest,
   OlympiadAttempt,
+  ScholarshipProgram,
+  ScholarshipApplication,
+  PollItem,
 } from '../types';
 
 interface Props {
@@ -164,6 +176,9 @@ interface Props {
   enrollments?: ClubEnrollment[];
   olympiads?: OlympiadTest[];
   olympiadAttempts?: OlympiadAttempt[];
+  scholarships?: ScholarshipProgram[];
+  scholarshipApplications?: ScholarshipApplication[];
+  polls?: PollItem[];
   initialTab?: TabType | null;
   focusedOlympiadId?: string | null;
   onClearFocusedOlympiad?: () => void;
@@ -191,6 +206,8 @@ type TabType =
   | 'language_certificates'
   | 'events'
   | 'olympiads'
+  | 'scholarships'
+  | 'polls'
   | 'announcements'
   | 'clubs'
   | 'admins'
@@ -213,6 +230,9 @@ export const AdminDashboard: React.FC<Props> = ({
   enrollments = [],
   olympiads = [],
   olympiadAttempts = [],
+  scholarships = [],
+  scholarshipApplications = [],
+  polls = [],
   initialTab = null,
   focusedOlympiadId = null,
   onClearFocusedOlympiad,
@@ -236,6 +256,8 @@ export const AdminDashboard: React.FC<Props> = ({
   const canViewLanguageCertificates = isSuperAdmin || hasPermission(currentUser, 'language_certificates', 'view') || hasPermission(currentUser, 'certificates', 'view');
   const canViewEvents = hasPermission(currentUser, 'events', 'view');
   const canViewOlympiads = isSuperAdmin || hasPermission(currentUser, 'olympiads', 'view');
+  const canViewScholarships = isSuperAdmin || hasPermission(currentUser, 'scholarships', 'view');
+  const canViewPolls = isSuperAdmin || hasPermission(currentUser, 'polls', 'view');
   const canViewAnnouncements = hasPermission(currentUser, 'announcements', 'view');
   const canViewAdmins = isSuperAdmin || hasPermission(currentUser, 'admins', 'view');
   const canViewTrash = isSuperAdmin || hasPermission(currentUser, 'trash', 'view');
@@ -263,6 +285,8 @@ export const AdminDashboard: React.FC<Props> = ({
     { id: 'language_certificates' as TabType, label: 'Til sertifikatlari', icon: Languages, count: languageCertificates.filter(lc => !lc.isDeleted).length, visible: canViewLanguageCertificates },
     { id: 'events' as TabType, label: 'Tadbirlar', icon: Calendar, count: events.filter(e => !e.isDeleted).length, visible: canViewEvents },
     { id: 'olympiads' as TabType, label: 'Online Olimpiada', icon: Sparkles, count: olympiads.filter(o => !o.isDeleted).length, visible: canViewOlympiads },
+    { id: 'scholarships' as TabType, label: 'Stipendiya va Grantlar', icon: Award, count: scholarshipApplications.filter(a => !a.isDeleted && a.status === 'Kutilmoqda').length || scholarships.filter(s => !s.isDeleted).length, visible: canViewScholarships },
+    { id: 'polls' as TabType, label: 'So‘rovnomalar', icon: Vote, count: polls.filter(p => !p.isDeleted && p.status === 'Faol').length, visible: canViewPolls },
     { id: 'announcements' as TabType, label: "E'lonlar", icon: Bell, count: announcements.filter(a => !a.isDeleted).length, visible: canViewAnnouncements },
     { id: 'clubs' as TabType, label: "To‘garaklar", icon: BookOpen, count: clubs.length, visible: true },
     { id: 'admins' as TabType, label: 'Adminlar va Huquqlar', icon: Shield, count: allUsers.filter(u => (u.role === 'admin' || u.role === 'superAdmin') && !u.isDeleted).length, visible: canViewAdmins },
@@ -279,6 +303,8 @@ export const AdminDashboard: React.FC<Props> = ({
     canViewLanguageCertificates,
     canViewEvents,
     canViewOlympiads,
+    canViewScholarships,
+    canViewPolls,
     canViewAnnouncements,
     canViewAdmins,
     canViewTrash,
@@ -291,6 +317,9 @@ export const AdminDashboard: React.FC<Props> = ({
     languageCertificates,
     events,
     olympiads,
+    scholarships,
+    scholarshipApplications,
+    polls,
     announcements,
     clubs,
     allUsers,
@@ -336,6 +365,7 @@ export const AdminDashboard: React.FC<Props> = ({
   // Search & Filters for Students
   const [studentSearch, setStudentSearch] = useState('');
   const [studentCourseFilter, setStudentCourseFilter] = useState<string>('all');
+  const [qrCheckInEvent, setQrCheckInEvent] = useState<EventItem | null>(null);
 
   // Projects Search, Filters, Sorting & Pagination
   const [projectSearch, setProjectSearch] = useState('');
@@ -4854,7 +4884,16 @@ export const AdminDashboard: React.FC<Props> = ({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setQrCheckInEvent(ev)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            title="QR-kod orqali davomat (Check-in)"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>QR Check-in{ev.checkedInIds?.length ? ` (${ev.checkedInIds.length})` : ''}</span>
+                          </button>
                           {hasPermission(currentUser, 'events', 'edit') && (
                             <button
                               onClick={() => handleOpenEditEvent(ev)}
@@ -5291,6 +5330,41 @@ export const AdminDashboard: React.FC<Props> = ({
         </div>
       )}
 
+      {/* SCHOLARSHIPS TAB */}
+      {activeTab === 'scholarships' && (
+        <div className="space-y-6">
+          <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Yuklanmoqda...</div>}>
+            <ScholarshipsSection
+              currentUser={currentUser}
+              scholarships={scholarships}
+              applications={scholarshipApplications}
+              projects={projects}
+              achievements={achievements}
+              certificates={certificates}
+              languageCertificates={languageCertificates}
+              onNotify={onNotify}
+              onOpenPdf={onOpenPdf}
+              onOpenStudentProfile={onOpenStudentProfile}
+              onConfirmModal={onConfirmModal}
+            />
+          </React.Suspense>
+        </div>
+      )}
+
+      {/* POLLS TAB */}
+      {activeTab === 'polls' && (
+        <div className="space-y-6">
+          <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Yuklanmoqda...</div>}>
+            <PollsSection
+              currentUser={currentUser}
+              polls={polls}
+              onNotify={onNotify}
+              onConfirmModal={onConfirmModal}
+            />
+          </React.Suspense>
+        </div>
+      )}
+
       {/* CLUBS TAB */}
       {activeTab === 'clubs' && (
         <div className="space-y-6">
@@ -5325,6 +5399,18 @@ export const AdminDashboard: React.FC<Props> = ({
         clubToEdit={editingClub}
         onSave={handleSaveClub}
       />
+
+      {/* MODAL: QR CHECK-IN FOR EVENT */}
+      {qrCheckInEvent && (
+        <EventQrCheckInModal
+          isOpen={!!qrCheckInEvent}
+          event={events.find(e => e.id === qrCheckInEvent.id) || qrCheckInEvent}
+          students={students}
+          currentUser={currentUser}
+          onClose={() => setQrCheckInEvent(null)}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* ================= ADMIN MODALS ================= */}
 

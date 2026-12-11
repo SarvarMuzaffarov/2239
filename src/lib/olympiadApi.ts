@@ -318,9 +318,22 @@ export async function fetchOlympiadQuestionsForStudent(
     const localUnsealed = await unsealQuestionsCompat(meta.encryptedBank);
     if (localUnsealed && localUnsealed.length > 0) {
       let prepared: OlympiadPublicQuestion[] = localUnsealed.map(q => {
+        if (q.questionType === 'short_answer') {
+          return {
+            id: q.id,
+            questionType: 'short_answer',
+            text: q.text,
+            ...(q.formula ? { formula: q.formula } : {}),
+            ...(q.imageUrl ? { imageUrl: q.imageUrl } : {}),
+            ...(q.answerPlaceholder ? { answerPlaceholder: q.answerPlaceholder } : {}),
+            points: q.points,
+            options: [],
+          };
+        }
         const mappedOpts = (Array.isArray(q.options) ? q.options : []).map((text, idx) => ({ origIndex: idx, text }));
         return {
           id: q.id,
+          questionType: 'choice',
           text: q.text,
           ...(q.formula ? { formula: q.formula } : {}),
           ...(q.imageUrl ? { imageUrl: q.imageUrl } : {}),
@@ -348,9 +361,42 @@ export async function fetchOlympiadQuestionsForStudent(
   throw new Error(msg);
 }
 
+function matchShortAnswerCompat(
+  rawAnswer: string,
+  acceptedAnswers: string[],
+  numericTolerance?: number,
+  caseSensitive?: boolean
+): boolean {
+  const cleanInput = rawAnswer.trim().replace(/\s+/g, ' ');
+  if (!cleanInput) return false;
+  const numInputStr = cleanInput.replace(/,/g, '.').replace(/\s+/g, '');
+  const isNumInput = /^-?\d+(?:\.\d+)?$/.test(numInputStr);
+  const numInput = isNumInput ? Number(numInputStr) : NaN;
+
+  for (const candidateRaw of acceptedAnswers) {
+    const candidate = String(candidateRaw || '').trim().replace(/\s+/g, ' ');
+    if (!candidate) continue;
+    const numCandStr = candidate.replace(/,/g, '.').replace(/\s+/g, '');
+    const isNumCand = /^-?\d+(?:\.\d+)?$/.test(numCandStr);
+    if (isNumInput && isNumCand && Number.isFinite(numInput)) {
+      const numCand = Number(numCandStr);
+      const tol = typeof numericTolerance === 'number' && numericTolerance > 0 ? numericTolerance : 1e-9;
+      if (Math.abs(numInput - numCand) <= tol) {
+        return true;
+      }
+    }
+    if (caseSensitive) {
+      if (cleanInput === candidate) return true;
+    } else {
+      if (cleanInput.toLowerCase() === candidate.toLowerCase()) return true;
+    }
+  }
+  return false;
+}
+
 export async function gradeOlympiadSubmission(
   olympiad: Pick<OlympiadTest, 'id' | 'questionsDriveFileId' | 'encryptedBank'>,
-  answers: Record<string, number>,
+  answers: Record<string, number | string>,
   includeReview: boolean
 ): Promise<GradeResponse> {
   let meta = await resolveFreshOlympiadBankMeta(olympiad, !olympiad.encryptedBank && !olympiad.questionsDriveFileId);
@@ -394,8 +440,41 @@ export async function gradeOlympiadSubmission(
         const pts = Number(q.points) || 1;
         totalPoints += pts;
         const rawSel = answers[q.id];
+
+        if (q.questionType === 'short_answer') {
+          const selectedText = rawSel !== undefined && rawSel !== null ? String(rawSel).trim() : '';
+          const accepted = Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [];
+          let isCorrect = false;
+          if (!selectedText) {
+            unansweredCount += 1;
+          } else if (matchShortAnswerCompat(selectedText, accepted, q.numericTolerance, q.caseSensitive)) {
+            isCorrect = true;
+            correctCount += 1;
+            score += pts;
+          } else {
+            wrongCount += 1;
+          }
+          return {
+            questionId: q.id,
+            questionType: 'short_answer',
+            text: q.text,
+            ...(q.formula ? { formula: q.formula } : {}),
+            options: [],
+            selectedIndex: null,
+            correctIndex: 0,
+            selectedText: selectedText || null,
+            acceptedAnswers: accepted,
+            isCorrect,
+            pointsEarned: isCorrect ? pts : 0,
+            maxPoints: pts,
+            ...(q.explanation ? { explanation: q.explanation } : {}),
+          };
+        }
+
         const selectedIndex =
-          rawSel !== undefined && rawSel !== null && Number.isInteger(Number(rawSel)) ? Number(rawSel) : null;
+          rawSel !== undefined && rawSel !== null && rawSel !== '' && Number.isInteger(Number(rawSel))
+            ? Number(rawSel)
+            : null;
 
         let isCorrect = false;
         if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= q.options.length) {
@@ -410,6 +489,7 @@ export async function gradeOlympiadSubmission(
 
         return {
           questionId: q.id,
+          questionType: 'choice',
           text: q.text,
           ...(q.formula ? { formula: q.formula } : {}),
           options: q.options,
@@ -460,6 +540,21 @@ export function isStudentEligibleForOlympiad(
   student: StudentProfile | null
 ): { eligible: boolean; reason?: string } {
   if (!student) return { eligible: true };
+  if (olympiad.stage === 2 || Array.isArray(olympiad.qualifiedStudentIds)) {
+    const qualified = Array.isArray(olympiad.qualifiedStudentIds) ? olympiad.qualifiedStudentIds : [];
+    const hasRestrictedList = qualified.length > 0 || (olympiad.stage === 2 && Boolean(olympiad.parentOlympiadId));
+    if (hasRestrictedList) {
+      const isQualified = qualified.includes(student.id) || (Boolean(student.userId) && qualified.includes(student.userId));
+      if (!isQualified) {
+        return {
+          eligible: false,
+          reason: `Ushbu 2-bosqich (Final) olimpiadasiga faqat ${
+            olympiad.parentOlympiadTitle ? `«${olympiad.parentOlympiadTitle}»dan ` : '1-bosqichdan '
+          }saralangan finalistlar qatnasha oladi.`,
+        };
+      }
+    }
+  }
   if (Array.isArray(olympiad.eligibleCourses) && olympiad.eligibleCourses.length > 0) {
     if (!olympiad.eligibleCourses.includes(Number(student.course))) {
       return {

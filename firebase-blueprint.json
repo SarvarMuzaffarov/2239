@@ -278,6 +278,57 @@
         "submittedAt": { "type": "string" }
       },
       "required": ["id", "olympiadId", "studentId", "studentName", "score", "totalPoints", "percentage", "submittedAt"]
+    },
+    "ScholarshipProgram": {
+      "title": "ScholarshipProgram",
+      "description": "Nomdor stipendiyalar va ilmiy grantlar dasturlari",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "organization": { "type": "string" },
+        "category": { "type": "string" },
+        "amountOrBenefit": { "type": "string" },
+        "deadline": { "type": "string" },
+        "status": { "type": "string", "enum": ["Faol", "Yakunlangan", "Qoralama"] },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "title", "organization", "category", "deadline", "status", "createdAt"]
+    },
+    "ScholarshipApplication": {
+      "title": "ScholarshipApplication",
+      "description": "Talabalarning stipendiya va grantlarga topshirgan arizalari (PDF Google Driveda saqlanadi)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "scholarshipId": { "type": "string" },
+        "scholarshipTitle": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "motivationText": { "type": "string" },
+        "fileUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["Kutilmoqda", "Ko‘rib chiqilmoqda", "Tasdiqlangan", "Rad etilgan"] },
+        "commissionScore": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "scholarshipId", "studentId", "studentName", "status", "createdAt"]
+    },
+    "PollItem": {
+      "title": "PollItem",
+      "description": "Kvota-tejamkor yagona hujjatli universitet so‘rovnomalari va ovoz berish",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "targetAudience": { "type": "string" },
+        "allowMultiple": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Faol", "Yakunlangan", "Qoralama"] },
+        "options": { "type": "array" },
+        "totalVotes": { "type": "number" },
+        "voterVotes": { "type": "object" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "title", "status", "options", "totalVotes", "createdAt"]
     }
   },
   "firestore": {
@@ -344,6 +395,18 @@
     "/olympiadAttempts/{attemptId}": {
       "schema": "OlympiadAttempt",
       "description": "Talabalarning olimpiada test natijalari"
+    },
+    "/scholarships/{scholarshipId}": {
+      "schema": "ScholarshipProgram",
+      "description": "Stipendiya va grant dasturlari"
+    },
+    "/scholarshipApplications/{applicationId}": {
+      "schema": "ScholarshipApplication",
+      "description": "Talabalarning stipendiya va grant arizalari"
+    },
+    "/polls/{pollId}": {
+      "schema": "PollItem",
+      "description": "Universitet so‘rovnomalari va ixcham ovoz berish yozuvlari"
     }
   }
 }

@@ -25,10 +25,18 @@ import {
   Pencil,
   Languages,
   BookOpen,
+  Vote,
 } from 'lucide-react';
 import { EmptyState } from './EmptyState';
 import { ClubsScheduleView } from './ClubsScheduleView';
 import { OlympiadsSection } from './olympiad/OlympiadsSection';
+
+const ScholarshipsSection = React.lazy(() =>
+  import('./scholarships/ScholarshipsSection').then(m => ({ default: m.ScholarshipsSection }))
+);
+const PollsSection = React.lazy(() =>
+  import('./polls/PollsSection').then(m => ({ default: m.PollsSection }))
+);
 import { getOlympiadPhase } from '../lib/olympiadApi';
 import {
   uploadPdfDocument,
@@ -60,6 +68,7 @@ import { generateStudentPortfolioPdf } from '../lib/portfolioGenerator';
 import { PortfolioExportModal } from './PortfolioExportModal';
 import { getDeadlineInfo } from '../lib/deadlineHelper';
 import { AutoLinkedText } from './AutoLinkedText';
+import { downloadEventTicketPdf } from '../lib/eventTicketGenerator';
 import type {
   UserAccount,
   StudentProfile,
@@ -74,6 +83,9 @@ import type {
   ClubEnrollment,
   OlympiadTest,
   OlympiadAttempt,
+  ScholarshipProgram,
+  ScholarshipApplication,
+  PollItem,
 } from '../types';
 
 interface Props {
@@ -90,6 +102,9 @@ interface Props {
   enrollments?: ClubEnrollment[];
   olympiads?: OlympiadTest[];
   olympiadAttempts?: OlympiadAttempt[];
+  scholarships?: ScholarshipProgram[];
+  scholarshipApplications?: ScholarshipApplication[];
+  polls?: PollItem[];
   initialTab?: TabType | null;
   focusedOlympiadId?: string | null;
   onClearFocusedOlympiad?: () => void;
@@ -116,6 +131,8 @@ type TabType =
   | 'certificates'
   | 'language-certificates'
   | 'olympiads'
+  | 'scholarships'
+  | 'polls'
   | 'clubs'
   | 'events'
   | 'announcements'
@@ -135,6 +152,9 @@ export const StudentDashboard: React.FC<Props> = ({
   enrollments = [],
   olympiads = [],
   olympiadAttempts = [],
+  scholarships = [],
+  scholarshipApplications = [],
+  polls = [],
   initialTab = null,
   focusedOlympiadId = null,
   onClearFocusedOlympiad,
@@ -960,6 +980,8 @@ export const StudentDashboard: React.FC<Props> = ({
             <option value="certificates">🎖️ Sertifikatlarim ({myCertificates.length})</option>
             <option value="language-certificates">🌐 Til sertifikatlari ({myLanguageCertificates.length})</option>
             <option value="events">📅 Tadbirlar ({events.length})</option>
+            <option value="scholarships">🎓 Stipendiya va Grantlar ({scholarships.filter(s => !s.isDeleted && s.status !== 'Yopilgan').length})</option>
+            <option value="polls">🗳️ So‘rovnomalar ({polls.filter(p => !p.isDeleted && p.status === 'Faol').length})</option>
             <option value="clubs">📚 To‘garaklar jadvali ({clubs.length})</option>
             <option value="announcements">🔔 E'lonlar ({announcements.length})</option>
           </select>
@@ -972,6 +994,7 @@ export const StudentDashboard: React.FC<Props> = ({
           { id: 'overview', label: 'Bosh sahifa', icon: GraduationCap },
           { id: 'profile', label: 'Mening profilim', icon: User },
           { id: 'olympiads', label: `Online Olimpiada (${publishedOlympiadsCount})`, icon: Trophy, highlight: activeOlympiadsCount > 0 },
+          { id: 'scholarships', label: `Stipendiyalar (${scholarships.filter(s => !s.isDeleted && s.status !== 'Yopilgan').length})`, icon: Award },
           { id: 'projects', label: `Loyihalarim (${myProjects.length})`, icon: FolderGit2 },
           { id: 'startups', label: `Startaplarim (${myStartups.length})`, icon: Rocket },
           { id: 'achievements', label: `Yutuqlarim (${myAchievements.length})`, icon: Trophy },
@@ -979,6 +1002,7 @@ export const StudentDashboard: React.FC<Props> = ({
           { id: 'language-certificates', label: `Til sertifikatlari (${myLanguageCertificates.length})`, icon: Languages },
           { id: 'clubs', label: `To‘garaklar (${clubs.length})`, icon: BookOpen },
           { id: 'events', label: `Tadbirlar (${events.length})`, icon: Calendar },
+          { id: 'polls', label: `So‘rovnomalar (${polls.filter(p => !p.isDeleted && p.status === 'Faol').length})`, icon: Vote },
           { id: 'announcements', label: `E'lonlar (${announcements.length})`, icon: Bell },
         ].map(tab => {
           const Icon = tab.icon;
@@ -1867,23 +1891,50 @@ export const StudentDashboard: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div className="pt-4 border-t border-slate-100 mt-4 flex items-center justify-end">
-                      <button
-                        onClick={() => handleToggleEventReg(ev)}
-                        className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all shadow-2xs ${
-                          isRegistered
-                            ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                    <div className="pt-4 border-t border-slate-100 mt-4 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        {isRegistered && ev.checkedInIds?.includes(studentId) && (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Qatnashgan</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {isRegistered && studentProfile && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await downloadEventTicketPdf({ event: ev, student: studentProfile });
+                                onNotify('success', 'QR-kodli ishtirokchi chiptangiz yuklab olindi!');
+                              } catch {
+                                onNotify('error', 'Chiptani yuklab olishda xatolik.');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>QR Chipta (PDF)</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleToggleEventReg(ev)}
+                          className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all shadow-2xs whitespace-nowrap shrink-0 cursor-pointer ${
+                            isRegistered
+                              ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                              : (ev.eventType === 'Olimpiada' || (ev.title || '').toLowerCase().includes('olimpiada'))
+                              ? 'bg-amber-600 text-white hover:bg-amber-700'
+                              : 'bg-blue-900 text-white hover:bg-blue-800'
+                          }`}
+                        >
+                          {isRegistered
+                            ? 'Ro‘yxatdan o‘tilgan (Bekor qilish)'
                             : (ev.eventType === 'Olimpiada' || (ev.title || '').toLowerCase().includes('olimpiada'))
-                            ? 'bg-amber-600 text-white hover:bg-amber-700'
-                            : 'bg-blue-900 text-white hover:bg-blue-800'
-                        }`}
-                      >
-                        {isRegistered
-                          ? 'Ro‘yxatdan o‘tilgan (Bekor qilish)'
-                          : (ev.eventType === 'Olimpiada' || (ev.title || '').toLowerCase().includes('olimpiada'))
-                          ? '🏆 Olimpiadaga ro‘yxatdan o‘tish'
-                          : 'Tanlov / Tadbirga ro‘yxatdan o‘tish'}
-                      </button>
+                            ? '🏆 Olimpiadaga ro‘yxatdan o‘tish'
+                            : 'Tanlov / Tadbirga ro‘yxatdan o‘tish'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1982,6 +2033,41 @@ export const StudentDashboard: React.FC<Props> = ({
             onNotify={onNotify}
             onConfirmModal={onConfirmModal ? (opts => onConfirmModal(opts as any)) : undefined}
           />
+        </div>
+      )}
+
+      {/* ================= 9.7. SCHOLARSHIPS TAB ================= */}
+      {activeTab === 'scholarships' && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Yuklanmoqda...</div>}>
+            <ScholarshipsSection
+              currentUser={currentUser}
+              studentProfile={studentProfile}
+              scholarships={scholarships}
+              applications={scholarshipApplications}
+              projects={[...myProjects, ...myStartups]}
+              achievements={myAchievements}
+              certificates={myCertificates}
+              languageCertificates={myLanguageCertificates}
+              onNotify={onNotify}
+              onOpenPdf={onOpenPdf}
+              onConfirmModal={onConfirmModal ? (opts => onConfirmModal(opts as any)) : undefined}
+            />
+          </React.Suspense>
+        </div>
+      )}
+
+      {/* ================= 9.8. POLLS TAB ================= */}
+      {activeTab === 'polls' && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Yuklanmoqda...</div>}>
+            <PollsSection
+              currentUser={currentUser}
+              polls={polls}
+              onNotify={onNotify}
+              onConfirmModal={onConfirmModal ? (opts => onConfirmModal(opts as any)) : undefined}
+            />
+          </React.Suspense>
         </div>
       )}
 

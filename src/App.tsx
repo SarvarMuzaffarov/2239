@@ -34,6 +34,9 @@ const StudentProfileModal = React.lazy(() =>
 const TopStudentsManageModal = React.lazy(() =>
   import('./components/TopStudentsManageModal').then(m => ({ default: m.TopStudentsManageModal }))
 );
+const EventQrCheckInModal = React.lazy(() =>
+  import('./components/EventQrCheckInModal').then(m => ({ default: m.EventQrCheckInModal }))
+);
 import { AIChatModal } from './components/AIChatModal';
 import { AIChatFloatingButton } from './components/AIChatFloatingButton';
 
@@ -66,6 +69,9 @@ import {
   subscribeFeaturedStudents,
   subscribeOlympiadTests,
   subscribeOlympiadAttempts,
+  subscribeScholarships,
+  subscribeScholarshipApplications,
+  subscribePolls,
   enrollInClub,
   unenrollFromClub,
   type SubscriptionScope,
@@ -91,6 +97,9 @@ import type {
   ClubEnrollment,
   OlympiadTest,
   OlympiadAttempt,
+  ScholarshipProgram,
+  ScholarshipApplication,
+  PollItem,
 } from './types';
 
 export default function App() {
@@ -113,6 +122,10 @@ export default function App() {
   const [clubEnrollments, setClubEnrollments] = useState<ClubEnrollment[]>(() => offlineStore.get('clubEnrollments'));
   const [olympiadTests, setOlympiadTests] = useState<OlympiadTest[]>(() => offlineStore.get('olympiadTests').filter(o => !o.isDeleted));
   const [olympiadAttempts, setOlympiadAttempts] = useState<OlympiadAttempt[]>(() => offlineStore.get('olympiadAttempts'));
+  const [scholarships, setScholarships] = useState<ScholarshipProgram[]>(() => offlineStore.get('scholarships').filter(s => !s.isDeleted));
+  const [scholarshipApplications, setScholarshipApplications] = useState<ScholarshipApplication[]>([]);
+  const [polls, setPolls] = useState<PollItem[]>(() => offlineStore.get('polls').filter(p => !p.isDeleted));
+  const [qrDeepLinkState, setQrDeepLinkState] = useState<{ event: EventItem; studentId?: string } | null>(null);
 
   // Notifications & Modals
   const [toast, setToast] = useState<{
@@ -331,17 +344,26 @@ export default function App() {
         }
       }
 
-      // 2. Event direct links: #event/id, /event/id, ?event=id, #tadbir/id
+      // 2. Event direct links (including QR ticket #event/{id}?student={studentId})
+      const [hashPath, hashQuery] = hash.split('?');
+      const hashQueryParams = new URLSearchParams(hashQuery || '');
       const eventQuery = searchParams.get('event') || searchParams.get('tadbir');
+      const qrStudentIdRaw =
+        hashQueryParams.get('student') ||
+        hashQueryParams.get('talaba') ||
+        searchParams.get('student') ||
+        searchParams.get('talaba');
+      const qrStudentId = qrStudentIdRaw ? decodeURIComponent(qrStudentIdRaw.trim()) : null;
+
       let targetEventId: string | null = null;
       if (eventQuery) {
         targetEventId = decodeURIComponent(eventQuery.trim());
-      } else if (hash.startsWith('#event/')) {
-        targetEventId = decodeURIComponent(hash.replace('#event/', '').trim());
-      } else if (hash.startsWith('#events/')) {
-        targetEventId = decodeURIComponent(hash.replace('#events/', '').trim());
-      } else if (hash.startsWith('#tadbir/')) {
-        targetEventId = decodeURIComponent(hash.replace('#tadbir/', '').trim());
+      } else if (hashPath.startsWith('#event/')) {
+        targetEventId = decodeURIComponent(hashPath.replace('#event/', '').trim());
+      } else if (hashPath.startsWith('#events/')) {
+        targetEventId = decodeURIComponent(hashPath.replace('#events/', '').trim());
+      } else if (hashPath.startsWith('#tadbir/')) {
+        targetEventId = decodeURIComponent(hashPath.replace('#tadbir/', '').trim());
       } else if (pathname.startsWith('/event/')) {
         targetEventId = decodeURIComponent(pathname.replace('/event/', '').trim());
       }
@@ -349,7 +371,13 @@ export default function App() {
       if (targetEventId) {
         const found = events.find(e => e.id === targetEventId);
         if (found) {
-          setSelectedPublicEvent(found);
+          const sessionUser = currentUser || getCurrentUserSession();
+          const isAdminSession = sessionUser?.role === 'admin' || sessionUser?.role === 'superAdmin';
+          if (qrStudentId && isAdminSession) {
+            setQrDeepLinkState({ event: found, studentId: qrStudentId });
+          } else {
+            setSelectedPublicEvent(found);
+          }
           return;
         }
       }
@@ -530,6 +558,8 @@ export default function App() {
         'achievements': 'yutuqlar',
         'faol-talabalar': 'faol-talabalar',
         'top-students': 'faol-talabalar',
+        'sorovnomalar': 'sorovnomalar',
+        'polls': 'sorovnomalar',
         'statistika': 'statistika',
         'stats': 'statistika',
         'haqida': 'haqida',
@@ -759,6 +789,9 @@ export default function App() {
     const unsubOlympiadTests = subscribeOlympiadTests(items => {
       setOlympiadTests(items.filter(o => !o.isDeleted));
     });
+    const unsubPolls = subscribePolls(items => {
+      setPolls(items.filter(p => !p.isDeleted));
+    });
     const unsubFeatured = subscribeFeaturedStudents(assignments => {
       if (Array.isArray(assignments) && assignments.length > 0) {
         const assignedMap = new Map(assignments.map(a => [a.studentId, a]));
@@ -796,6 +829,8 @@ export default function App() {
     let unsubUsers = () => {};
     let unsubLogs = () => {};
     let unsubOlympiadAttempts = () => {};
+    let unsubScholarships = () => {};
+    let unsubScholarshipApps = () => {};
 
     if (currentUser) {
       unsubStudents = subscribeStudents(setSafeStudents, scope);
@@ -805,12 +840,23 @@ export default function App() {
       unsubCertificates = subscribeCertificates(setSafeCertificates, scope);
       unsubLanguageCertificates = subscribeLanguageCertificates(setSafeLanguageCertificates, scope);
       unsubOlympiadAttempts = subscribeOlympiadAttempts(setOlympiadAttempts, scope);
+      unsubScholarships = subscribeScholarships(items => {
+        setScholarships(items.filter(s => !s.isDeleted));
+      });
+      if (currentUser.role === 'student' || currentUser.role === 'admin' || currentUser.role === 'superAdmin') {
+        unsubScholarshipApps = subscribeScholarshipApplications(items => {
+          setScholarshipApplications(items.filter(a => !a.isDeleted));
+        }, scope);
+      } else {
+        setScholarshipApplications([]);
+      }
 
       if (currentUser.role === 'admin' || currentUser.role === 'superAdmin') {
         unsubUsers = subscribeUsers(setAllUsers);
         unsubLogs = subscribeAuditLogs(setAuditLogs);
       }
     } else {
+      setScholarshipApplications([]);
       // For public landing page: serve rich local snapshot + IDB cache (0 Firestore reads!)
       unsubStudents = offlineStore.subscribe('students', list => {
         const active = list.filter(s => !s.isDeleted);
@@ -844,7 +890,10 @@ export default function App() {
       unsubClubs();
       unsubClubEnrollments();
       unsubOlympiadTests();
+      unsubPolls();
       unsubOlympiadAttempts();
+      unsubScholarships();
+      unsubScholarshipApps();
       unsubFeatured();
       unsubStudents();
       unsubSupervisors();
@@ -881,6 +930,7 @@ export default function App() {
       await logoutUserSession(currentUser.id, currentUser.fullName);
     }
     setCurrentUser(null);
+    setScholarshipApplications([]);
     setCurrentView('public');
     notify('info', 'Tizimdan muvaffaqiyatli chiqildi.');
   };
@@ -1001,8 +1051,33 @@ export default function App() {
             students={students}
             supervisors={supervisors}
             currentUser={currentUser}
+            certificates={certificates}
             onClose={() => setSelectedEventForParticipants(null)}
             onOpenStudentProfile={handleOpenStudentProfile}
+            onNotify={notify}
+          />
+        </React.Suspense>
+      )}
+
+      {/* QR Check-in Modal opened directly from Student Ticket QR Deep Link */}
+      {qrDeepLinkState && (
+        <React.Suspense fallback={null}>
+          <EventQrCheckInModal
+            isOpen={!!qrDeepLinkState}
+            event={events.find(e => e.id === qrDeepLinkState.event.id) || qrDeepLinkState.event}
+            students={students}
+            currentUser={currentUser}
+            initialStudentId={qrDeepLinkState.studentId}
+            onClose={() => {
+              setQrDeepLinkState(null);
+              if (
+                window.location.hash.startsWith('#event/') ||
+                window.location.hash.startsWith('#events/') ||
+                window.location.hash.startsWith('#tadbir/')
+              ) {
+                history.replaceState(null, '', window.location.pathname + window.location.search);
+              }
+            }}
             onNotify={notify}
           />
         </React.Suspense>
@@ -1222,6 +1297,7 @@ export default function App() {
                 clubs={clubs}
                 enrollments={clubEnrollments}
                 olympiadTests={olympiadTests}
+                polls={polls}
                 onOpenOlympiadDetail={handleOpenPublicOlympiad}
                 onOpenOnlineOlympiads={() => {
                   if (currentUser) {
@@ -1293,6 +1369,9 @@ export default function App() {
                 enrollments={clubEnrollments}
                 olympiads={olympiadTests}
                 olympiadAttempts={olympiadAttempts}
+                scholarships={scholarships}
+                scholarshipApplications={scholarshipApplications}
+                polls={polls}
                 initialTab={dashboardInitialTab as any}
                 focusedOlympiadId={focusedOlympiadId}
                 onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
@@ -1338,6 +1417,7 @@ export default function App() {
                 enrollments={clubEnrollments}
                 olympiads={olympiadTests}
                 olympiadAttempts={olympiadAttempts}
+                polls={polls}
                 initialTab={dashboardInitialTab as any}
                 focusedOlympiadId={focusedOlympiadId}
                 onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
@@ -1371,6 +1451,9 @@ export default function App() {
                 enrollments={clubEnrollments}
                 olympiads={olympiadTests}
                 olympiadAttempts={olympiadAttempts}
+                scholarships={scholarships}
+                scholarshipApplications={scholarshipApplications}
+                polls={polls}
                 initialTab={dashboardInitialTab as any}
                 focusedOlympiadId={focusedOlympiadId}
                 onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
