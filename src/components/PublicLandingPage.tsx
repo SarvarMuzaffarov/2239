@@ -8,6 +8,7 @@ import {
   Rocket,
   ShieldCheck,
   Search,
+  ArrowLeft,
   ArrowRight,
   Clock,
   MapPin,
@@ -81,6 +82,8 @@ interface Props {
   onNotify?: (type: 'success' | 'error' | 'info', msg: string) => void;
   onEnrollInClub?: (club: ClubItem) => void;
   onUnenrollClub?: (clubId: string) => void;
+  activePublicTab?: 'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar';
+  onChangePublicTab?: (tab: 'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar') => void;
 }
 
 export const PublicLandingPage: React.FC<Props> = ({
@@ -111,6 +114,8 @@ export const PublicLandingPage: React.FC<Props> = ({
   onNotify,
   onEnrollInClub,
   onUnenrollClub,
+  activePublicTab = 'home',
+  onChangePublicTab,
 }) => {
   // Search & Filters
   const [eventFilter, setEventFilter] = useState<'all' | 'upcoming' | 'ongoing' | 'olimpiada'>('all');
@@ -206,11 +211,52 @@ export const PublicLandingPage: React.FC<Props> = ({
     currentUser?.role === 'superAdmin' ||
     (currentUser?.role === 'admin' && hasPermission(currentUser, 'students', 'edit'));
 
+  const isHomeTab = activePublicTab === 'home';
+
   return (
     <div className="w-full space-y-16 pb-16">
+      {/* Sub-view Bar when viewing Loyihalar / Yo'nalishlar / To'garaklar */}
+      {!isHomeTab && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onChangePublicTab?.('home')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4 text-blue-900" />
+            <span>Bosh sahifaga qaytish</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+            {(
+              [
+                { id: 'loyihalar', label: 'Loyihalar va startaplar', activeCls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+                { id: 'yonalishlar', label: 'Ta’lim yo‘nalishlari', activeCls: 'bg-purple-50 text-purple-800 border-purple-200' },
+                { id: 'togaraklar', label: 'To‘garaklar jadvali', activeCls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+              ] as const
+            ).map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangePublicTab?.(item.id)}
+                className={`px-3 py-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  activePublicTab === item.id
+                    ? `${item.activeCls} font-bold`
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* 1. HERO SECTION */}
       {/* ========================================================================= */}
+      {isHomeTab && (
+      <>
       <section className="relative overflow-hidden rounded-3xl bg-linear-to-b from-white via-slate-50 to-blue-50/40 border border-slate-200/80 shadow-xs p-6 sm:p-10 lg:p-14">
         {/* Subtle decorative background elements */}
         <div className="absolute top-0 right-0 -mt-16 -mr-16 w-80 h-80 rounded-full bg-blue-100/50 blur-3xl pointer-events-none" />
@@ -279,21 +325,32 @@ export const PublicLandingPage: React.FC<Props> = ({
               <span>E'lonlar</span>
             </a>
 
-            <a
-              href="#loyihalar"
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5"
+            <button
+              type="button"
+              onClick={() => onChangePublicTab?.('loyihalar')}
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <Rocket className="w-3.5 h-3.5 text-emerald-600" />
               <span>Loyihalar & Startaplar</span>
-            </a>
+            </button>
 
-            <a
-              href="#yonalishlar"
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5"
+            <button
+              type="button"
+              onClick={() => onChangePublicTab?.('yonalishlar')}
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <GraduationCap className="w-3.5 h-3.5 text-purple-700" />
               <span>Yo‘nalishlar</span>
-            </a>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangePublicTab?.('togaraklar')}
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
+              <span>To‘garaklar</span>
+            </button>
 
             <a
               href="#faol-talabalar"
@@ -1212,9 +1269,13 @@ export const PublicLandingPage: React.FC<Props> = ({
         )}
       </section>
 
+      </>
+      )}
+
       {/* ========================================================================= */}
-      {/* 5. LOYIHALAR VA STARTAPLAR SECTION */}
+      {/* 5. LOYIHALAR VA STARTAPLAR SECTION (Opened from Navbar) */}
       {/* ========================================================================= */}
+      {activePublicTab === 'loyihalar' && (
       <section id="loyihalar" className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
@@ -1389,10 +1450,12 @@ export const PublicLandingPage: React.FC<Props> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* ========================================================================= */}
-      {/* 6. TA'LIM YO'NALISHLARI SECTION */}
+      {/* 6. TA'LIM YO'NALISHLARI SECTION (Opened from Navbar) */}
       {/* ========================================================================= */}
+      {activePublicTab === 'yonalishlar' && (
       <section id="yonalishlar" className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
@@ -1499,11 +1562,13 @@ export const PublicLandingPage: React.FC<Props> = ({
           })}
         </div>
       </section>
+      )}
 
       {/* ========================================================================= */}
-      {/* 6.5. FAN TO‘GARAKLARI YAGONA JADVALI (2026/2027) */}
+      {/* 6.5. FAN TO‘GARAKLARI YAGONA JADVALI (Opened from Navbar) */}
       {/* ========================================================================= */}
-      <section id="togaraklar" className="pt-4 scroll-mt-20">
+      {activePublicTab === 'togaraklar' && (
+      <section id="togaraklar" className="pt-2 scroll-mt-20">
         <ClubsScheduleView
           clubs={clubs}
           enrollments={enrollments}
@@ -1514,11 +1579,12 @@ export const PublicLandingPage: React.FC<Props> = ({
           onNotify={onNotify}
         />
       </section>
+      )}
 
       {/* ========================================================================= */}
       {/* 7. UMUMIY YUTUQLAR SECTION */}
       {/* ========================================================================= */}
-      {achievements.length > 0 && (
+      {isHomeTab && achievements.length > 0 && (
         <section id="yutuqlar" className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
             <div>
@@ -1608,18 +1674,21 @@ export const PublicLandingPage: React.FC<Props> = ({
       )}
 
       {/* PUBLIC POLLS (Rendered only if active public polls exist) */}
-      <section id="sorovnomalar" className="scroll-mt-20">
-        <PollsSection
-          currentUser={currentUser}
-          polls={polls}
-          isPublicContext={true}
-          onNotify={onNotify}
-        />
-      </section>
+      {isHomeTab && (
+        <section id="sorovnomalar" className="scroll-mt-20">
+          <PollsSection
+            currentUser={currentUser}
+            polls={polls}
+            isPublicContext={true}
+            onNotify={onNotify}
+          />
+        </section>
+      )}
 
       {/* ========================================================================= */}
       {/* 8. PLATFORMA HAQIDA / UNIVERSITY HIGHLIGHTS */}
       {/* ========================================================================= */}
+      {isHomeTab && (
       <section id="haqida" className="space-y-6">
         <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
           <div>
@@ -1682,6 +1751,7 @@ export const PublicLandingPage: React.FC<Props> = ({
           </div>
         </div>
       </section>
+      )}
     </div>
   );
 };

@@ -138,6 +138,7 @@ export default function App() {
   const [currentView, setCurrentView] = useState<'public' | 'dashboard'>('public');
   const [dashboardInitialTab, setDashboardInitialTab] = useState<string | null>(null);
   const [selectedDirection, setSelectedDirection] = useState<string | null>(null);
+  const [publicSectionMode, setPublicSectionMode] = useState<'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar'>('home');
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authInitialTab, setAuthInitialTab] = useState<'login' | 'register'>('login');
   const [selectedPublicEvent, setSelectedPublicEvent] = useState<EventItem | null>(null);
@@ -574,12 +575,22 @@ export default function App() {
           setCurrentView('public');
         }
         setSelectedDirection(null);
-        setTimeout(() => {
-          const el = document.getElementById(targetSectionId);
-          if (el) {
-            el.scrollIntoView({ behavior: 'smooth' });
-          }
-        }, 120);
+        if (
+          targetSectionId === 'loyihalar' ||
+          targetSectionId === 'yonalishlar' ||
+          targetSectionId === 'togaraklar'
+        ) {
+          setPublicSectionMode(targetSectionId);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          setPublicSectionMode('home');
+          setTimeout(() => {
+            const el = document.getElementById(targetSectionId);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth' });
+            }
+          }, 120);
+        }
       }
     };
 
@@ -1232,9 +1243,13 @@ export default function App() {
         }}
         onOpenAiChat={() => setIsAiChatOpen(true)}
         currentView={currentView}
+        activePublicSection={publicSectionMode}
         onToggleView={view => {
           setCurrentView(view);
           setSelectedDirection(null);
+          if (view === 'public') {
+            setPublicSectionMode('home');
+          }
         }}
         onNavigateSection={sectionId => {
           if (currentView !== 'public') {
@@ -1242,12 +1257,21 @@ export default function App() {
           }
           setSelectedDirection(null);
           if (sectionId === 'top') {
+            setPublicSectionMode('home');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (
+            sectionId === 'loyihalar' ||
+            sectionId === 'yonalishlar' ||
+            sectionId === 'togaraklar'
+          ) {
+            setPublicSectionMode(sectionId);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else {
+            setPublicSectionMode('home');
             setTimeout(() => {
               const el = document.getElementById(sectionId);
               if (el) el.scrollIntoView({ behavior: 'smooth' });
-            }, 50);
+            }, 60);
           }
         }}
         announcements={announcements}
@@ -1298,6 +1322,11 @@ export default function App() {
                 enrollments={clubEnrollments}
                 olympiadTests={olympiadTests}
                 polls={polls}
+                activePublicTab={publicSectionMode}
+                onChangePublicTab={tab => {
+                  setPublicSectionMode(tab);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
                 onOpenOlympiadDetail={handleOpenPublicOlympiad}
                 onOpenOnlineOlympiads={() => {
                   if (currentUser) {

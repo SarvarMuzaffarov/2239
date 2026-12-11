@@ -34,6 +34,7 @@ interface Props {
   onOpenLogin?: () => void;
   onOpenAiChat?: () => void;
   currentView?: 'public' | 'dashboard';
+  activePublicSection?: 'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar';
   onToggleView?: (view: 'public' | 'dashboard') => void;
   onNavigateSection?: (sectionId: string) => void;
   announcements?: Announcement[];
@@ -51,6 +52,7 @@ export const Navbar: React.FC<Props> = ({
   onOpenLogin,
   onOpenAiChat,
   currentView = 'public',
+  activePublicSection = 'home',
   onToggleView,
   onNavigateSection,
   announcements = [],
@@ -122,7 +124,11 @@ export const Navbar: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => handleNavClick('top')}
-              className="px-2 2xl:px-2.5 py-1.5 rounded-xl hover:text-blue-900 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`px-2 2xl:px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                currentView === 'public' && activePublicSection === 'home'
+                  ? 'bg-blue-50 text-blue-900 font-bold'
+                  : 'hover:text-blue-900 hover:bg-slate-50'
+              }`}
             >
               Bosh sahifa
             </button>
@@ -143,21 +149,33 @@ export const Navbar: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => handleNavClick('loyihalar')}
-              className="px-2 2xl:px-2.5 py-1.5 rounded-xl hover:text-blue-900 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`px-2 2xl:px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                currentView === 'public' && activePublicSection === 'loyihalar'
+                  ? 'bg-emerald-50 text-emerald-800 font-bold'
+                  : 'hover:text-blue-900 hover:bg-slate-50'
+              }`}
             >
               Loyihalar
             </button>
             <button
               type="button"
               onClick={() => handleNavClick('yonalishlar')}
-              className="px-2 2xl:px-2.5 py-1.5 rounded-xl hover:text-blue-900 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`px-2 2xl:px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                currentView === 'public' && activePublicSection === 'yonalishlar'
+                  ? 'bg-purple-50 text-purple-800 font-bold'
+                  : 'hover:text-blue-900 hover:bg-slate-50'
+              }`}
             >
               Yo‘nalishlar
             </button>
             <button
               type="button"
               onClick={() => handleNavClick('togaraklar')}
-              className="px-2 2xl:px-2.5 py-1.5 rounded-xl hover:text-blue-900 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`px-2 2xl:px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                currentView === 'public' && activePublicSection === 'togaraklar'
+                  ? 'bg-indigo-50 text-indigo-800 font-bold'
+                  : 'hover:text-blue-900 hover:bg-slate-50'
+              }`}
             >
               To‘garaklar
             </button>

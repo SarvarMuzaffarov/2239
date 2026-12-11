@@ -86,8 +86,10 @@ export function sanitizePdfText(text: string | null | undefined): string {
     .replace(/[\u2018\u2019\u02BB\u02BC\u0060\u00B4\u02CA\u02CB]/g, "'")
     .replace(/[\u201C\u201D\u00AB\u00BB]/g, '"')
     .replace(/[\u2012\u2013\u2014\u2015]/g, '-')
-    .replace(/[\u2022\u2023\u25E6\u2043\u2219]/g, '-')
-    .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
+    .replace(/[\u2022\u2023\u25E6\u2043\u2219\u00B7]/g, '|')
+    .replace(/\u2116/g, 'No.')
+    .replace(/[\u2605\u2606]/g, '')
+    .replace(/[\u00A0\u2000-\u200D\u202F\u205F\u3000\uFE0E\uFE0F]/g, ' ')
     .replace(/ў/g, "o'").replace(/Ў/g, "O'")
     .replace(/ғ/g, "g'").replace(/Ғ/g, "G'")
     .replace(/қ/g, "q").replace(/Қ/g, "Q")
@@ -123,7 +125,18 @@ export function sanitizePdfText(text: string | null | undefined): string {
     .replace(/ь/g, "").replace(/Ь/g, "")
     .replace(/ъ/g, "'").replace(/Ъ/g, "'")
     .replace(/э/g, "e").replace(/Э/g, "E")
+    // Strip emojis, pictographs, and non-ASCII glyphs that corrupt jsPDF WinAnsi widths
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
+}
+
+function formatUzbekPdfDate(date: Date = new Date()): string {
+  const months = [
+    'yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun',
+    'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr',
+  ];
+  return `${date.getDate()}-${months[date.getMonth()]}, ${date.getFullYear()}-yil`;
 }
 
 /**
@@ -150,7 +163,7 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     format: 'a4',
   });
 
-  // Patch doc.text to automatically sanitize text for standard PDF fonts
+  // Patch doc.text and doc.splitTextToSize to automatically sanitize text for standard PDF fonts
   const originalText = doc.text.bind(doc);
   doc.text = function (text: any, x: any, y: any, textOptions?: any) {
     if (typeof text === 'string') {
@@ -160,6 +173,12 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     }
     return originalText(text, x, y, textOptions);
   } as any;
+
+  const safeSplit = (text: string | null | undefined, maxWidth: number): string[] => {
+    const cleaned = sanitizePdfText(text);
+    if (!cleaned) return ['-'];
+    return doc.splitTextToSize(cleaned, Math.max(20, maxWidth));
+  };
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -289,13 +308,9 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    const dateFormatted = new Date().toLocaleDateString('uz-UZ', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
+    const dateFormatted = formatUzbekPdfDate();
     doc.text(
-      `Davlat standarti asosida shakllantirilgan rasmiy reestr hujjati • Sana: ${dateFormatted}`,
+      `Davlat standarti asosida shakllantirilgan rasmiy reestr hujjati | Sana: ${dateFormatted}`,
       pageWidth / 2,
       currentY,
       { align: 'center' }
@@ -322,8 +337,40 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
 
     currentY += 14;
 
-    // STUDENT HERO PROFILE CARD (Photo + Details + QR Code)
-    const cardHeight = 44;
+    // STUDENT HERO PROFILE CARD (Photo + Details + QR Code — overflow-safe)
+    const photoBoxSize = 34;
+    const photoX = margin + 8;
+    const textStartX = photoX + photoBoxSize + 7;
+    const qrSize = 30;
+    const qrX = margin + contentWidth - qrSize - 6;
+    const heroTextMaxW = (qrDataUrl && includeQr ? qrX - 5 : margin + contentWidth - 6) - textStartX;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    const nameLines = safeSplit(student.fullName || 'Talaba', heroTextMaxW).slice(0, 2);
+
+    const dirFormatted = canonicalizeDirection(student.facultyOrField) || student.facultyOrField || '-';
+    const courseGroup = `Bosqich: ${student.course ? `${student.course}-kurs` : '-'}  |  Guruh: ${student.group || '-'}`;
+    const supName = supervisor ? supervisor.fullName : student.customSupervisorName || 'Biriktirilmagan';
+    const supDegree = supervisor?.academicDegree ? ` (${supervisor.academicDegree})` : '';
+    const contactStr = `Aloqa / Tizim ID: ${student.phone ? `+998 ${student.phone.slice(-9)}` : student.userId || '-'}`;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    const dirLines = safeSplit(`Mutaxassislik: ${dirFormatted}`, heroTextMaxW).slice(0, 2);
+    const supLines = safeSplit(`Ilmiy rahbar: ${supName}${supDegree}`, heroTextMaxW).slice(0, 2);
+
+    const badgeH = student.isTopStudent ? 6.5 : 0;
+    const dynamicTextH =
+      8 +
+      nameLines.length * 5.2 +
+      badgeH +
+      dirLines.length * 4.3 +
+      5 +
+      supLines.length * 4.3 +
+      6;
+    const cardHeight = Math.max(44, dynamicTextH + 4);
+
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(203, 213, 225);
     doc.roundedRect(margin, currentY, contentWidth, cardHeight, 2, 2, 'FD');
@@ -332,11 +379,7 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     doc.setFillColor(30, 58, 138);
     doc.roundedRect(margin, currentY, 3, cardHeight, 1, 1, 'F');
 
-    // Photo Box or Monogram
-    const photoBoxSize = 34;
-    const photoX = margin + 8;
     const photoY = currentY + 5;
-
     if (photoDataUrl) {
       try {
         doc.addImage(photoDataUrl, 'JPEG', photoX, photoY, photoBoxSize, photoBoxSize);
@@ -349,49 +392,37 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
       drawVectorAvatar(doc, photoX, photoY, photoBoxSize, student.fullName);
     }
 
-    // Student Info (Middle)
-    const textStartX = photoX + photoBoxSize + 7;
+    let infoY = currentY + 9.5;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
+    doc.setFontSize(13.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(student.fullName || 'Talaba', textStartX, currentY + 10);
+    doc.text(nameLines, textStartX, infoY);
+    infoY += nameLines.length * 5.2;
 
-    // Top Student Badge if applicable
     if (student.isTopStudent) {
+      const badgeLabel = `OTM IQTIDORLI TALABASI ${student.topStudentRank ? `(#${student.topStudentRank})` : ''}`.trim();
       doc.setFillColor(254, 243, 199); // amber-100
-      doc.roundedRect(textStartX, currentY + 12.5, 42, 4.8, 1, 1, 'F');
+      doc.roundedRect(textStartX, infoY - 1.5, Math.min(heroTextMaxW, 56), 5, 1, 1, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.8);
       doc.setTextColor(180, 83, 9); // amber-700
-      doc.text(
-        `★ OTM IQTIDORLI TALABASI ${student.topStudentRank ? `(#${student.topStudentRank})` : ''}`,
-        textStartX + 2,
-        currentY + 16
-      );
+      doc.text(badgeLabel, textStartX + 2.5, infoY + 2);
+      infoY += 7;
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.8);
+    doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
-
-    const dirFormatted = canonicalizeDirection(student.facultyOrField) || student.facultyOrField || '—';
-    const courseGroup = `Bosqich: ${student.course ? `${student.course}-kurs` : '—'}   |   Guruh: ${student.group || '—'}`;
-    const supName = supervisor ? supervisor.fullName : student.customSupervisorName || 'Biriktirilmagan';
-    const supDegree = supervisor?.academicDegree ? ` (${supervisor.academicDegree})` : '';
-
-    doc.text(`Mutaxassislik: ${dirFormatted}`, textStartX, currentY + (student.isTopStudent ? 22 : 18));
-    doc.text(courseGroup, textStartX, currentY + (student.isTopStudent ? 27.5 : 23.5));
-    doc.text(`Ilmiy rahbar: ${supName}${supDegree}`, textStartX, currentY + (student.isTopStudent ? 33 : 29));
-    doc.text(
-      `Aloqa / Tizim ID: ${student.phone ? `+998 ${student.phone.slice(-9)}` : student.userId || '—'}`,
-      textStartX,
-      currentY + (student.isTopStudent ? 38.5 : 34.5)
-    );
+    doc.text(dirLines, textStartX, infoY);
+    infoY += dirLines.length * 4.3 + 0.8;
+    doc.text(courseGroup, textStartX, infoY);
+    infoY += 4.8;
+    doc.text(supLines, textStartX, infoY);
+    infoY += supLines.length * 4.3 + 0.8;
+    doc.text(contactStr, textStartX, infoY);
 
     // QR Code (Right side)
     if (qrDataUrl && includeQr) {
-      const qrSize = 30;
-      const qrX = margin + contentWidth - qrSize - 6;
       const qrY = currentY + 5;
       try {
         doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
@@ -486,31 +517,32 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Hujjat № ${serialNumber}   |   Sana: ${new Date().toLocaleDateString('uz-UZ')}`, pageWidth / 2, currentY, {
+    doc.text(`Hujjat No. ${serialNumber}   |   Sana: ${formatUzbekPdfDate()}`, pageWidth / 2, currentY, {
       align: 'center',
     });
 
     currentY += 10;
 
     // Academic Profile Box
+    const acMaxW = contentWidth - (qrDataUrl && includeQr ? 38 : 12);
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(203, 213, 225);
-    doc.rect(margin, currentY, contentWidth, 32, 'FD');
+    doc.rect(margin, currentY, contentWidth, 34, 'FD');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
+    doc.setFontSize(12.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(student.fullName, margin + 6, currentY + 9);
+    doc.text(safeSplit(student.fullName, acMaxW).slice(0, 1), margin + 6, currentY + 9);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
+    doc.setFontSize(8.8);
     doc.setTextColor(71, 85, 105);
-    doc.text(`Ta’lim yo‘nalishi: ${canonicalizeDirection(student.facultyOrField) || '—'}`, margin + 6, currentY + 16);
-    doc.text(`Bosqich: ${student.course || '—'}-kurs   |   Guruh: ${student.group || '—'}`, margin + 6, currentY + 22);
-    doc.text(`Ilmiy rahbar: ${supervisor?.fullName || student.customSupervisorName || 'Biriktirilmagan'}`, margin + 6, currentY + 28);
+    doc.text(safeSplit(`Ta'lim yo'nalishi: ${canonicalizeDirection(student.facultyOrField) || '-'}`, acMaxW).slice(0, 1), margin + 6, currentY + 16);
+    doc.text(`Bosqich: ${student.course || '-'}-kurs  |  Guruh: ${student.group || '-'}`, margin + 6, currentY + 22.5);
+    doc.text(safeSplit(`Ilmiy rahbar: ${supervisor?.fullName || student.customSupervisorName || 'Biriktirilmagan'}`, acMaxW).slice(0, 1), margin + 6, currentY + 29);
 
     if (qrDataUrl && includeQr) {
-      doc.addImage(qrDataUrl, 'PNG', margin + contentWidth - 28, currentY + 3, 26, 26);
+      doc.addImage(qrDataUrl, 'PNG', margin + contentWidth - 28, currentY + 4, 26, 26);
     }
 
     currentY += 38;
@@ -522,20 +554,21 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
   // 3. MODERN SILICON VALLEY STYLE
   // =========================================================================
   function renderModernStyle() {
-    // Dark modern gradient-like banner
+    // Dark modern banner
+    const modMaxW = contentWidth - (qrDataUrl && includeQr ? 42 : 16);
     doc.setFillColor(15, 23, 42); // slate-900
     doc.roundedRect(margin, currentY, contentWidth, 36, 3, 3, 'F');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
+    doc.setFontSize(13.5);
     doc.setTextColor(255, 255, 255);
-    doc.text(student.fullName, margin + 8, currentY + 12);
+    doc.text(safeSplit(student.fullName, modMaxW).slice(0, 1), margin + 8, currentY + 12);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
+    doc.setFontSize(8.8);
     doc.setTextColor(148, 163, 184);
-    doc.text(`${canonicalizeDirection(student.facultyOrField) || 'Taʼlim yo‘nalishi'} • ${student.course}-kurs`, margin + 8, currentY + 20);
-    doc.text(`Ilmiy rahbar: ${supervisor?.fullName || student.customSupervisorName || '—'}`, margin + 8, currentY + 27);
+    doc.text(safeSplit(`${canonicalizeDirection(student.facultyOrField) || "Ta'lim yo'nalishi"} | ${student.course}-kurs`, modMaxW).slice(0, 1), margin + 8, currentY + 20);
+    doc.text(safeSplit(`Ilmiy rahbar: ${supervisor?.fullName || student.customSupervisorName || '-'}`, modMaxW).slice(0, 1), margin + 8, currentY + 27);
 
     if (qrDataUrl && includeQr) {
       doc.addImage(qrDataUrl, 'PNG', margin + contentWidth - 30, currentY + 4, 28, 28);
@@ -597,10 +630,11 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     }
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
+    doc.setFontSize(10.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(student.fullName, margin + 4, sideY);
-    sideY += 6;
+    const sideNameLines = safeSplit(student.fullName, sideW - 8).slice(0, 2);
+    doc.text(sideNameLines, margin + 4, sideY);
+    sideY += sideNameLines.length * 4.8 + 2;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
@@ -620,12 +654,13 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     doc.setFontSize(7.5);
     doc.setTextColor(71, 85, 105);
     if (validLangCerts.length === 0) {
-      doc.text('Maʼlumot yo‘q', margin + 4, sideY);
+      doc.text("Ma'lumot yo'q", margin + 4, sideY);
       sideY += 6;
     } else {
       validLangCerts.forEach((lc) => {
-        doc.text(`• ${lc.language}: ${lc.level} (${lc.score || lc.certificateType})`, margin + 4, sideY);
-        sideY += 4.5;
+        const lcLines = safeSplit(`- ${lc.language}: ${lc.level} (${lc.score || lc.certificateType})`, sideW - 8);
+        doc.text(lcLines, margin + 4, sideY);
+        sideY += lcLines.length * 4 + 1;
       });
     }
 
@@ -639,14 +674,14 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
 
     // Right column header & content
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
+    doc.setFontSize(13.5);
     doc.setTextColor(30, 58, 138);
-    doc.text('EUROPEAN / ACADEMIC CURRICULUM VITAE', mainX, currentY + 8);
+    doc.text('ACADEMIC CURRICULUM VITAE', mainX, currentY + 8);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Ta’lim yo‘nalishi: ${canonicalizeDirection(student.facultyOrField) || '—'}`, mainX, currentY + 15);
+    doc.text(safeSplit(`Ta'lim yo'nalishi: ${canonicalizeDirection(student.facultyOrField) || '-'}`, mainW).slice(0, 2), mainX, currentY + 15);
 
     currentY += 24;
     renderSections(mainX, mainW);
@@ -683,26 +718,33 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
       currentY += 7;
     } else {
       achievements.forEach((ach, i) => {
-        checkPageBreak(18);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        const titleLines = safeSplit(`${i + 1}. ${ach.title}`, overrideWidth - 9);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        const metaLines = safeSplit(
+          `Kategoriya: ${ach.category || 'Umumiy'}  |  Sana: ${ach.date || '-'}  |  Holat: ${ach.status}`,
+          overrideWidth - 9
+        );
+        const cardH = 5.5 + titleLines.length * 4.4 + metaLines.length * 3.8 + 2.5;
+        checkPageBreak(cardH + 3);
+
         doc.setFillColor(255, 255, 255);
         doc.setDrawColor(226, 232, 240);
-        doc.roundedRect(overrideMargin, currentY, overrideWidth, 14, 1.5, 1.5, 'S');
+        doc.roundedRect(overrideMargin, currentY, overrideWidth, cardH, 1.5, 1.5, 'S');
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(9);
         doc.setTextColor(15, 23, 42);
-        doc.text(`${i + 1}. ${ach.title}`, overrideMargin + 4, currentY + 5);
+        doc.text(titleLines, overrideMargin + 4, currentY + 5.2);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(100, 116, 139);
-        doc.text(
-          `Kategoriya: ${ach.category || 'Umumiy'}   |   Sana: ${ach.date || '—'}   |   Holat: ${ach.status}`,
-          overrideMargin + 4,
-          currentY + 10
-        );
+        doc.text(metaLines, overrideMargin + 4, currentY + 5.5 + titleLines.length * 4.4);
 
-        currentY += 17;
+        currentY += cardH + 3;
       });
     }
     currentY += 2;
@@ -718,11 +760,28 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
       currentY += 7;
     } else {
       allProjects.forEach((proj, i) => {
-        checkPageBreak(20);
         const isStartup = proj.type === 'startap';
+        const titleStartX = overrideMargin + 27;
+        const titleMaxW = overrideWidth - 31;
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        const titleLines = safeSplit(`${i + 1}. ${proj.title}`, titleMaxW);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        const metaLines = safeSplit(
+          `Soha: ${proj.field || '-'}  |  Holat: ${proj.status}  |  Muallif(lar): ${proj.authorNames || student.fullName}`,
+          overrideWidth - 9
+        );
+
+        const titleBlockH = Math.max(5.5, titleLines.length * 4.3);
+        const cardH = 5 + titleBlockH + metaLines.length * 3.8 + 3;
+        checkPageBreak(cardH + 3);
+
         doc.setFillColor(255, 255, 255);
         doc.setDrawColor(226, 232, 240);
-        doc.roundedRect(overrideMargin, currentY, overrideWidth, 15, 1.5, 1.5, 'S');
+        doc.roundedRect(overrideMargin, currentY, overrideWidth, cardH, 1.5, 1.5, 'S');
 
         // Badge [STARTAP] or [LOYIHA]
         doc.setFillColor(isStartup ? 243 : 239, isStartup ? 232 : 246, isStartup ? 255 : 255);
@@ -735,24 +794,20 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(9);
         doc.setTextColor(15, 23, 42);
-        doc.text(`${i + 1}. ${proj.title}`, overrideMargin + 27, currentY + 6);
+        doc.text(titleLines, titleStartX, currentY + 5.8);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(100, 116, 139);
-        doc.text(
-          `Soha: ${proj.field || '—'}   |   Holat: ${proj.status}   |   Muallif(lar): ${proj.authorNames || student.fullName}`,
-          overrideMargin + 4,
-          currentY + 11.5
-        );
+        doc.text(metaLines, overrideMargin + 4, currentY + 5.8 + titleBlockH + 0.5);
 
-        currentY += 18;
+        currentY += cardH + 3;
       });
     }
     currentY += 2;
 
     // 3. CERTIFICATES
-    drawSectionTitle('3. RASMIY SERTIFIKATLAR VA GUVIHNOMALAR', certificates.length, [16, 185, 129]);
+    drawSectionTitle('3. RASMIY SERTIFIKATLAR VA GUVOHNOMALAR', certificates.length, [16, 185, 129]);
     if (certificates.length === 0) {
       checkPageBreak(8);
       doc.setFont('helvetica', 'italic');
@@ -762,21 +817,33 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
       currentY += 7;
     } else {
       certificates.forEach((cert, i) => {
-        checkPageBreak(14);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.8);
+        const titleLines = safeSplit(`${i + 1}. ${cert.title}`, overrideWidth - 9);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        const metaLines = safeSplit(
+          `No. ${cert.certificateNumber}  |  Tadbir: ${cert.eventTitle}  |  Tashkilot: ${cert.organizationName || 'OTM'}  |  Sana: ${cert.issueDate || '-'}`,
+          overrideWidth - 9
+        );
+        const cardH = 5 + titleLines.length * 4.2 + metaLines.length * 3.8 + 2.5;
+        checkPageBreak(cardH + 3);
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(overrideMargin, currentY, overrideWidth, cardH, 1.5, 1.5, 'S');
+
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.8);
         doc.setTextColor(15, 23, 42);
-        doc.text(`${i + 1}. ${cert.title}`, overrideMargin + 4, currentY);
+        doc.text(titleLines, overrideMargin + 4, currentY + 4.8);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(100, 116, 139);
-        doc.text(
-          `№ ${cert.certificateNumber}   |   Tadbir: ${cert.eventTitle}   |   Tashkilot: ${cert.organizationName || 'OTM'}   |   Sana: ${cert.issueDate || '—'}`,
-          overrideMargin + 7,
-          currentY + 4.5
-        );
-        currentY += 10;
+        doc.text(metaLines, overrideMargin + 4, currentY + 5.2 + titleLines.length * 4.2);
+
+        currentY += cardH + 2.8;
       });
     }
     currentY += 2;
@@ -792,25 +859,36 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
       currentY += 7;
     } else {
       validLangCerts.forEach((lc, i) => {
-        checkPageBreak(14);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.8);
+        const titleLines = safeSplit(
+          `${i + 1}. ${lc.language} - ${lc.certificateType} (Daraja: ${lc.level}${lc.score ? `, Ball: ${lc.score}` : ''})`,
+          overrideWidth - 9
+        );
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        const metaLines = safeSplit(
+          `No. ${lc.certificateNumber}  |  Berilgan: ${lc.issueDate || '-'}  |  Amal qilish muddati: ${lc.expiryDate || 'Muddatsiz'}`,
+          overrideWidth - 9
+        );
+        const cardH = 5 + titleLines.length * 4.2 + metaLines.length * 3.8 + 2.5;
+        checkPageBreak(cardH + 3);
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(overrideMargin, currentY, overrideWidth, cardH, 1.5, 1.5, 'S');
+
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.8);
         doc.setTextColor(15, 23, 42);
-        doc.text(
-          `${i + 1}. ${lc.language} — ${lc.certificateType} (Daraja: ${lc.level}${lc.score ? `, Ball: ${lc.score}` : ''})`,
-          overrideMargin + 4,
-          currentY
-        );
+        doc.text(titleLines, overrideMargin + 4, currentY + 4.8);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(100, 116, 139);
-        doc.text(
-          `№ ${lc.certificateNumber}   |   Berilgan: ${lc.issueDate || '—'}   |   Amal qilish muddati: ${lc.expiryDate || 'Muddatsiz'}`,
-          overrideMargin + 7,
-          currentY + 4.5
-        );
-        currentY += 10;
+        doc.text(metaLines, overrideMargin + 4, currentY + 5.2 + titleLines.length * 4.2);
+
+        currentY += cardH + 2.8;
       });
     }
     currentY += 2;
@@ -826,17 +904,33 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
       currentY += 7;
     } else {
       events.forEach((ev, i) => {
-        checkPageBreak(13);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.8);
+        const titleLines = safeSplit(`${i + 1}. ${ev.title}`, overrideWidth - 9);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        const metaLines = safeSplit(
+          `Sana: ${ev.date || '-'}  |  O'tkazilish joyi: ${ev.location || '-'}`,
+          overrideWidth - 9
+        );
+        const cardH = 5 + titleLines.length * 4.2 + metaLines.length * 3.8 + 2.5;
+        checkPageBreak(cardH + 3);
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(overrideMargin, currentY, overrideWidth, cardH, 1.5, 1.5, 'S');
+
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.8);
         doc.setTextColor(15, 23, 42);
-        doc.text(`${i + 1}. ${ev.title}`, overrideMargin + 4, currentY);
+        doc.text(titleLines, overrideMargin + 4, currentY + 4.8);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(100, 116, 139);
-        doc.text(`Sana: ${ev.date || '—'}   |   O‘tkazilish joyi: ${ev.location || '—'}`, overrideMargin + 7, currentY + 4.5);
-        currentY += 10;
+        doc.text(metaLines, overrideMargin + 4, currentY + 5.2 + titleLines.length * 4.2);
+
+        currentY += cardH + 2.8;
       });
     }
   }
@@ -859,11 +953,11 @@ export async function generateStudentPortfolioPdf(data: PortfolioData): Promise<
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(30, 58, 138);
-    doc.text('ILMIY RAHBAR TASDIG‘I:', margin + 6, currentY + 7);
+    doc.text("ILMIY RAHBAR TASDIG'I:", margin + 6, currentY + 7);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(71, 85, 105);
-    doc.text(supName, margin + 6, currentY + 13);
+    doc.text(safeSplit(supName, colWidth - 2).slice(0, 2), margin + 6, currentY + 12.5);
     doc.setDrawColor(148, 163, 184);
     doc.line(margin + 6, currentY + 22, margin + 6 + colWidth, currentY + 22);
     doc.setFontSize(6.5);
