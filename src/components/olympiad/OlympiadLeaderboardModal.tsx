@@ -15,6 +15,7 @@ import {
   FileDown,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
+import { sanitizeTicketText } from '../../lib/eventTicketGenerator';
 import {
   getOlympiadLeaderboard,
   createOfficialCertificatesBatch,
@@ -163,31 +164,54 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
 
   const handleDownloadFinalistPass = (att: OlympiadAttempt, rank: number) => {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a5' });
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, 210, 28, 'F');
+    doc.setFillColor(29, 78, 216);
+    doc.rect(0, 0, 210, 30, 'F');
+    doc.setFillColor(14, 165, 233);
+    doc.rect(0, 30, 70, 2, 'F');
+    doc.setFillColor(16, 185, 129);
+    doc.rect(70, 30, 70, 2, 'F');
+    doc.setFillColor(245, 158, 11);
+    doc.rect(140, 30, 70, 2, 'F');
+
     doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
     doc.setFontSize(15);
-    doc.text('FINAL BOSQICHI RUXSATNOMASI', 105, 13, { align: 'center' });
+    doc.text('FINAL BOSQICHI RUXSATNOMASI', 105, 14, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.text('TKTI Yangiyer filiali · Online Fan Olimpiadasi', 105, 21, { align: 'center' });
+    doc.text('TKTI Yangiyer filiali | Online Fan Olimpiadasi', 105, 22, { align: 'center' });
 
     doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
     doc.setFontSize(13);
-    doc.text(att.studentName || 'Talaba', 18, 46);
+    doc.text(doc.splitTextToSize(sanitizeTicketText(att.studentName) || 'Talaba', 174), 18, 46);
+
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     doc.setTextColor(71, 85, 105);
-    doc.text(`Olimpiada: ${olympiad.title}`, 18, 56);
-    doc.text(`Fan: ${olympiad.subject}`, 18, 63);
-    doc.text(`1-bosqich natijasi: ${att.score} / ${att.totalPoints} ball (${att.percentage}%) — ${rank}-o‘rin`, 18, 70);
-    doc.text(`Guruh / Yo‘nalish: ${att.studentGroup || '—'} · ${att.studentFaculty || '—'}`, 18, 77);
-    doc.text(`Holati: 2-bosqich (Final) ishtirokchisi`, 18, 86);
+    doc.text(doc.splitTextToSize(`Olimpiada: ${sanitizeTicketText(olympiad.title)}`, 174), 18, 58);
+    doc.text(`Fan: ${sanitizeTicketText(olympiad.subject)}`, 18, 67);
+    doc.text(`1-bosqich natijasi: ${att.score} / ${att.totalPoints} ball (${att.percentage}%) - ${rank}-o'rin`, 18, 74);
+    doc.text(
+      doc.splitTextToSize(
+        `Guruh / Yo'nalish: ${sanitizeTicketText(att.studentGroup) || '-'} | ${sanitizeTicketText(att.studentFaculty) || '-'}`,
+        174
+      ),
+      18,
+      81
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(16, 185, 129);
+    doc.text('Holati: 2-bosqich (Final) ishtirokchisi', 18, 92);
 
     doc.setDrawColor(203, 213, 225);
-    doc.line(18, 100, 192, 100);
+    doc.line(18, 102, 192, 102);
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Rasmiylashtirilgan sana: ${new Date().toLocaleDateString('uz-UZ')}`, 18, 110);
-    doc.save(`Final_ruxsatnomasi_${(att.studentName || 'talaba').replace(/\s+/g, '_')}.pdf`);
+    doc.text(`Rasmiylashtirilgan sana: ${sanitizeTicketText(new Date().toLocaleDateString('en-GB'))}`, 18, 111);
+    const cleanFile = (sanitizeTicketText(att.studentName) || 'talaba').replace(/[^a-zA-Z0-9_]/g, '_');
+    doc.save(`Final_ruxsatnomasi_${cleanFile}.pdf`);
   };
 
   const handleExportExcel = async () => {
