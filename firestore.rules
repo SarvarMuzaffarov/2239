@@ -59,6 +59,18 @@ service cloud.firestore {
         && isNum(data.totalVotes) && data.totalVotes >= 0;
     }
 
+    function isValidPasswordReset(data) {
+      return data.keys().hasAll(['id', 'phone', 'userId', 'role', 'otpHash', 'expiresAt', 'attempts', 'used', 'createdAt'])
+        && data.id is string && data.id.size() <= 128
+        && data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.role in ['student', 'supervisor']
+        && data.otpHash is string && data.otpHash.size() == 64
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && isNum(data.attempts) && data.attempts >= 0 && data.attempts <= 10
+        && data.used is bool;
+    }
+
     match /olympiadTests/{olympiadId} {
       allow read: if true;
       allow create: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
@@ -92,6 +104,13 @@ service cloud.firestore {
       allow create: if isValidId(pollId) && isValidPoll(request.resource.data);
       allow update: if isValidId(pollId) && isValidPoll(request.resource.data);
       allow delete: if isValidId(pollId);
+    }
+
+    match /passwordResets/{resetId} {
+      allow read: if isValidId(resetId);
+      allow create: if isValidId(resetId) && isValidPasswordReset(request.resource.data);
+      allow update: if isValidId(resetId) && isValidPasswordReset(request.resource.data);
+      allow delete: if isValidId(resetId);
     }
 
     // Phone+Password role validation and security checks are enforced

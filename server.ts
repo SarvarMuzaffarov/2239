@@ -5,6 +5,8 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import telegramResetHandler, { startTelegramPolling } from './api/telegram/reset.ts';
+import publicFeedHandler from './api/public-feed.ts';
 
 dotenv.config();
 
@@ -983,12 +985,19 @@ async function startServer() {
     return res.json({ reply: domainReply });
   });
 
+  // Telegram bot password recovery endpoint (strictly Student & Supervisor only)
+  app.all('/api/telegram/reset', (req, res) => telegramResetHandler(req, res));
+
+  // Shared cached public feed endpoint (eliminates per-visitor Firestore reads)
+  app.all('/api/public-feed', (req, res) => publicFeedHandler(req, res));
+
   // Health check endpoint
   app.get('/api/health', (req, res) => {
     res.json({
       status: 'ok',
       time: new Date().toISOString(),
       googleDriveConfigured: Boolean(driveScriptUrl),
+      telegramResetConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
       circuits: {
         'gemini-3.5-flash-lite': isModelAvailable('gemini-3.5-flash-lite'),
         'gemini-flash-lite-latest': isModelAvailable('gemini-flash-lite-latest'),
@@ -1012,6 +1021,9 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server is running on port ${PORT}`);
+    if (!process.env.VERCEL && (process.env.TELEGRAM_BOT_TOKEN || '').trim()) {
+      startTelegramPolling().catch(() => {});
+    }
   });
 }
 

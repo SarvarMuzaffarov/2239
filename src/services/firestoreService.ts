@@ -66,8 +66,27 @@ export interface SubscriptionScope {
 }
 
 const DELTA_SYNC_PREFIX = 'iqtidor_delta_v1_';
+const COOLDOWN_SYNC_PREFIX = 'iqtidor_cool_v1_';
 const DELTA_OVERLAP_MS = 5 * 60 * 1000; // 5 minute safety overlap
 const MAX_DELTA_AGE_MS = 14 * 24 * 60 * 60 * 1000; // Periodic full resync every 14 days
+const DEFAULT_SYNC_COOLDOWN_MS = 120 * 1000; // 2 minutes cooldown between collection reads
+const CATALOG_SYNC_COOLDOWN_MS = 240 * 1000; // 4 minutes cooldown for low-churn catalogs
+const PUBLIC_FEED_CLIENT_TTL_MS = 90 * 1000; // 90s client-side dedupe for /api/public-feed
+
+const inFlightCollectionSyncs = new Map<string, Promise<void>>();
+let inFlightPublicFeedPromise: Promise<any> | null = null;
+let lastPublicFeedFetchMs = 0;
+let publicFeedBustTimer: ReturnType<typeof setTimeout> | null = null;
+
+const PUBLIC_FEED_COLLECTIONS = new Set([
+  'events',
+  'announcements',
+  'clubs',
+  'olympiadTests',
+  'polls',
+  'scholarships',
+  'featuredStudents',
+]);
 
 function getDeltaLastSync(collectionName: string, scopeKey: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -93,16 +112,216 @@ function markDeltaSynced(collectionName: string, scopeKey: string): void {
   }
 }
 
+function isWithinCooldown(collectionName: string, scopeKey: string, cooldownMs: number): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(`${COOLDOWN_SYNC_PREFIX}${collectionName}_${scopeKey}`);
+    if (!raw) return false;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts > 0 && Date.now() - ts < cooldownMs;
+  } catch {
+    return false;
+  }
+}
+
+function markCooldownSynced(collectionName: string, scopeKey: string, markDelta = true): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(`${COOLDOWN_SYNC_PREFIX}${collectionName}_${scopeKey}`, String(Date.now()));
+    if (markDelta) {
+      markDeltaSynced(collectionName, scopeKey);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearCollectionCooldown(collectionName: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prefix = `${COOLDOWN_SYNC_PREFIX}${collectionName}_`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function notifyCollectionMutated(collectionName: string): void {
+  clearCollectionCooldown(collectionName);
+  if (typeof window !== 'undefined' && PUBLIC_FEED_COLLECTIONS.has(collectionName)) {
+    lastPublicFeedFetchMs = 0;
+    if (publicFeedBustTimer) clearTimeout(publicFeedBustTimer);
+    publicFeedBustTimer = setTimeout(() => {
+      publicFeedBustTimer = null;
+      fetch('/api/public-feed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'bust' }),
+      }).catch(() => {});
+    }, 300);
+  }
+}
+
 function buildUnfilteredDeltaQuery(collectionName: string, scopeKey: string) {
   const colRef = collection(db, collectionName);
-  const localItems = offlineStore.get(collectionName as any);
-  const lastSyncOverlap = Array.isArray(localItems) && localItems.length > 0
-    ? getDeltaLastSync(collectionName, scopeKey)
-    : null;
+  // Fixed: always respect lastSyncOverlap even if collection currently has 0 docs
+  const lastSyncOverlap = getDeltaLastSync(collectionName, scopeKey);
   if (lastSyncOverlap) {
     return query(colRef, where('updatedAt', '>=', lastSyncOverlap));
   }
   return colRef;
+}
+
+/**
+ * Cooldown-gated one-time getDocs delta sync backed by 0ms offlineStore subscriptions.
+ * Eliminates persistent collection-level onSnapshot listeners while preserving instant UI updates.
+ */
+function subscribeDeltaCooldown<T>(opts: {
+  collectionName: Parameters<typeof offlineStore.subscribe>[0];
+  scopeKey: string;
+  cooldownMs: number;
+  sortAndFilter: (list: any[]) => T[];
+  onUpdate: (items: T[]) => void;
+  buildQuery?: () => any;
+  markDelta?: boolean;
+  onEmptyAfterSync?: () => void;
+}): Unsubscribe {
+  let cancelled = false;
+  const unsubLocal = offlineStore.subscribe(opts.collectionName, list => {
+    if (!cancelled) {
+      opts.onUpdate(opts.sortAndFilter(list));
+    }
+  });
+
+  if (isWithinCooldown(opts.collectionName, opts.scopeKey, opts.cooldownMs)) {
+    return () => {
+      cancelled = true;
+      unsubLocal();
+    };
+  }
+
+  const syncKey = `${opts.collectionName}:${opts.scopeKey}`;
+  if (!inFlightCollectionSyncs.has(syncKey)) {
+    const syncPromise = (async () => {
+      try {
+        const fsQuery = opts.buildQuery
+          ? opts.buildQuery()
+          : buildUnfilteredDeltaQuery(opts.collectionName, opts.scopeKey);
+        const snapshot: any = await withFirestoreTimeout(getDocs(fsQuery), 10000);
+        if (!snapshot.empty) {
+          const list: any[] = [];
+          snapshot.forEach((docSnap: any) => {
+            list.push({ id: docSnap.id, ...docSnap.data() });
+          });
+          offlineStore.syncFromFirestore(opts.collectionName, list);
+        } else if (opts.onEmptyAfterSync) {
+          opts.onEmptyAfterSync();
+        }
+        if (!snapshot.metadata?.fromCache) {
+          markCooldownSynced(opts.collectionName, opts.scopeKey, opts.markDelta !== false);
+        }
+      } catch (err) {
+        handleSubscriptionError(opts.collectionName, err);
+      } finally {
+        inFlightCollectionSyncs.delete(syncKey);
+      }
+    })();
+    inFlightCollectionSyncs.set(syncKey, syncPromise);
+  }
+
+  return () => {
+    cancelled = true;
+    unsubLocal();
+  };
+}
+
+export interface PublicFeedSyncResult {
+  ok: boolean;
+  quotaLimited?: boolean;
+  fallback?: boolean;
+  featuredStudents?: TopStudentAssignment[];
+}
+
+/**
+ * Fetches all public collections (events, announcements, clubs, olympiadTests, polls, scholarships, featuredStudents)
+ * from cached /api/public-feed (0 Firestore reads per visitor) and hydrates offlineStore + cooldown markers.
+ */
+export async function syncPublicFeedFromServer(forceRefresh = false): Promise<PublicFeedSyncResult> {
+  const now = Date.now();
+  if (!forceRefresh && lastPublicFeedFetchMs > 0 && now - lastPublicFeedFetchMs < PUBLIC_FEED_CLIENT_TTL_MS) {
+    return { ok: true };
+  }
+  if (inFlightPublicFeedPromise) {
+    return inFlightPublicFeedPromise;
+  }
+
+  inFlightPublicFeedPromise = (async () => {
+    try {
+      const url = forceRefresh ? '/api/public-feed?refresh=1' : '/api/public-feed';
+      const resp = await fetch(url, { method: 'GET' });
+      if (!resp.ok) {
+        return { ok: false, fallback: true };
+      }
+      const data: any = await resp.json();
+      if (!data?.ok) {
+        return { ok: false, fallback: true };
+      }
+
+      const hydratedCols: Array<Parameters<typeof offlineStore.syncFromFirestore>[0]> = [
+        'events',
+        'announcements',
+        'clubs',
+        'olympiadTests',
+        'polls',
+        'scholarships',
+      ];
+
+      const initializedSet = new Set<string>(
+        Array.isArray(data.initializedCollections) ? data.initializedCollections : []
+      );
+
+      for (const col of hydratedCols) {
+        const items = Array.isArray(data[col]) ? data[col] : [];
+        if (items.length > 0) {
+          offlineStore.syncFromFirestore(col, items);
+        }
+        if (items.length > 0 || initializedSet.has(col)) {
+          markCooldownSynced(col, 'all', true);
+        }
+      }
+
+      if (Array.isArray(data.featuredStudents) && (data.featuredStudents.length > 0 || data.featuredInitialized)) {
+        offlineStore.applyFeaturedStudents(data.featuredStudents);
+        markCooldownSynced('featuredStudents', 'all', false);
+      }
+
+      if (!data.fallback) {
+        lastPublicFeedFetchMs = Date.now();
+      }
+
+      return {
+        ok: true,
+        quotaLimited: Boolean(data.quotaLimited),
+        fallback: Boolean(data.fallback),
+        featuredStudents: Array.isArray(data.featuredStudents) ? data.featuredStudents : undefined,
+      };
+    } catch {
+      return { ok: false, fallback: true };
+    } finally {
+      inFlightPublicFeedPromise = null;
+    }
+  })();
+
+  return inFlightPublicFeedPromise;
 }
 
 async function persistSetWithOutbox(
@@ -112,6 +331,7 @@ async function persistSetWithOutbox(
   merge: boolean = true,
   timeoutMs: number = 6000
 ): Promise<void> {
+  notifyCollectionMutated(collectionName);
   const ref = doc(db, collectionName, docId);
   try {
     await withFirestoreTimeout(
@@ -230,56 +450,43 @@ export function subscribeStudents(
   onUpdate: (students: StudentProfile[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  // 1. Immediately subscribe to local store so data renders instantly with zero delay
-  const unsubLocal = offlineStore.subscribe('students', list => {
+  const sortAndFilter = (list: any[]) => {
     const active = list.filter(s => !s.isDeleted);
     active.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || ''));
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  // 2. Scoped & delta-synced Firestore listener
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      if (!scope.userId) return unsubLocal;
-      fsQuery = query(collection(db, 'students'), where('userId', '==', scope.userId));
-    } else if (scope?.role === 'supervisor') {
-      if (!scope.supervisorId) return unsubLocal;
-      fsQuery = query(collection(db, 'students'), where('supervisorId', '==', scope.supervisorId));
-    } else {
-      deltaKey = 'all';
-      fsQuery = buildUnfilteredDeltaQuery('students', deltaKey);
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: StudentProfile[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as StudentProfile);
-          });
-          offlineStore.syncFromFirestore('students', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('students', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('students', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('students', err);
+  if (scope?.role === 'student' && !scope.userId) {
+    return offlineStore.subscribe('students', list => onUpdate(sortAndFilter(list)));
+  }
+  if (scope?.role === 'supervisor' && !scope.supervisorId) {
+    return offlineStore.subscribe('students', list => onUpdate(sortAndFilter(list)));
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  const scopeKey =
+    scope?.role === 'student'
+      ? `u_${scope.userId}`
+      : scope?.role === 'supervisor'
+      ? `sup_${scope.supervisorId}`
+      : 'all';
+
+  return subscribeDeltaCooldown<StudentProfile>({
+    collectionName: 'students',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scopeKey === 'all',
+    buildQuery: () => {
+      if (scope?.role === 'student' && scope.userId) {
+        return query(collection(db, 'students'), where('userId', '==', scope.userId));
+      }
+      if (scope?.role === 'supervisor' && scope.supervisorId) {
+        return query(collection(db, 'students'), where('supervisorId', '==', scope.supervisorId));
+      }
+      return buildUnfilteredDeltaQuery('students', 'all');
+    },
+  });
 }
 
 export async function updateStudentProfile(
@@ -358,42 +565,19 @@ export function subscribeSupervisors(
   onUpdate: (supervisors: SupervisorProfile[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('supervisors', list => {
-    const active = list.filter(s => !s.isDeleted);
-    active.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || ''));
-    onUpdate(active);
+  const scopeKey = scope?.role || 'all';
+  return subscribeDeltaCooldown<SupervisorProfile>({
+    collectionName: 'supervisors',
+    scopeKey,
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(s => !s.isDeleted);
+      active.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || ''));
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const deltaKey = scope?.role || 'all';
-    const fsQuery = buildUnfilteredDeltaQuery('supervisors', deltaKey);
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: SupervisorProfile[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as SupervisorProfile);
-          });
-          offlineStore.syncFromFirestore('supervisors', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('supervisors', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('supervisors', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('supervisors', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export async function createSupervisorDoc(
@@ -462,51 +646,37 @@ export function subscribeProjectsAndStartups(
   onUpdate: (items: ProjectOrStartup[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('projects', list => {
+  const sortAndFilter = (list: any[]) => {
     const active = list.filter(p => !p.isDeleted);
     active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      if (!scope.studentId) return unsubLocal;
-      fsQuery = query(collection(db, 'projects'), where('studentId', '==', scope.studentId));
-    } else {
-      deltaKey = scope?.role === 'supervisor' ? 'sup' : 'all';
-      fsQuery = buildUnfilteredDeltaQuery('projects', deltaKey);
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: ProjectOrStartup[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as ProjectOrStartup);
-          });
-          offlineStore.syncFromFirestore('projects', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('projects', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('projects/startups', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('projects/startups', err);
+  if (scope?.role === 'student' && !scope.studentId) {
+    return offlineStore.subscribe('projects', list => onUpdate(sortAndFilter(list)));
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  const scopeKey =
+    scope?.role === 'student'
+      ? `stu_${scope.studentId}`
+      : scope?.role === 'supervisor'
+      ? 'sup'
+      : 'all';
+
+  return subscribeDeltaCooldown<ProjectOrStartup>({
+    collectionName: 'projects',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scope?.role !== 'student',
+    buildQuery: () => {
+      if (scope?.role === 'student' && scope.studentId) {
+        return query(collection(db, 'projects'), where('studentId', '==', scope.studentId));
+      }
+      return buildUnfilteredDeltaQuery('projects', scopeKey);
+    },
+  });
 }
 
 export async function createProjectOrStartup(
@@ -620,6 +790,7 @@ export async function updateProjectOrStartup(
       ...cleanedUpdates,
     });
   }
+  notifyCollectionMutated('projects');
 
   try {
     await withFirestoreTimeout(
@@ -655,51 +826,37 @@ export function subscribeAchievements(
   onUpdate: (items: Achievement[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('achievements', list => {
+  const sortAndFilter = (list: any[]) => {
     const active = list.filter(a => !a.isDeleted);
     active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      if (!scope.studentId) return unsubLocal;
-      fsQuery = query(collection(db, 'achievements'), where('studentId', '==', scope.studentId));
-    } else {
-      deltaKey = scope?.role === 'supervisor' ? 'sup' : 'all';
-      fsQuery = buildUnfilteredDeltaQuery('achievements', deltaKey);
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: Achievement[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as Achievement);
-          });
-          offlineStore.syncFromFirestore('achievements', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('achievements', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('achievements', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('achievements', err);
+  if (scope?.role === 'student' && !scope.studentId) {
+    return offlineStore.subscribe('achievements', list => onUpdate(sortAndFilter(list)));
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  const scopeKey =
+    scope?.role === 'student'
+      ? `stu_${scope.studentId}`
+      : scope?.role === 'supervisor'
+      ? 'sup'
+      : 'all';
+
+  return subscribeDeltaCooldown<Achievement>({
+    collectionName: 'achievements',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scope?.role !== 'student',
+    buildQuery: () => {
+      if (scope?.role === 'student' && scope.studentId) {
+        return query(collection(db, 'achievements'), where('studentId', '==', scope.studentId));
+      }
+      return buildUnfilteredDeltaQuery('achievements', scopeKey);
+    },
+  });
 }
 
 export async function createAchievement(
@@ -812,51 +969,37 @@ export function subscribeCertificates(
   onUpdate: (items: CertificateItem[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('certificates', list => {
+  const sortAndFilter = (list: any[]) => {
     const active = list.filter(c => !c.isDeleted);
     active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      if (!scope.studentId) return unsubLocal;
-      fsQuery = query(collection(db, 'certificates'), where('studentId', '==', scope.studentId));
-    } else {
-      deltaKey = scope?.role === 'supervisor' ? 'sup' : 'all';
-      fsQuery = buildUnfilteredDeltaQuery('certificates', deltaKey);
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: CertificateItem[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as CertificateItem);
-          });
-          offlineStore.syncFromFirestore('certificates', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('certificates', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('certificates', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('certificates', err);
+  if (scope?.role === 'student' && !scope.studentId) {
+    return offlineStore.subscribe('certificates', list => onUpdate(sortAndFilter(list)));
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  const scopeKey =
+    scope?.role === 'student'
+      ? `stu_${scope.studentId}`
+      : scope?.role === 'supervisor'
+      ? 'sup'
+      : 'all';
+
+  return subscribeDeltaCooldown<CertificateItem>({
+    collectionName: 'certificates',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scope?.role !== 'student',
+    buildQuery: () => {
+      if (scope?.role === 'student' && scope.studentId) {
+        return query(collection(db, 'certificates'), where('studentId', '==', scope.studentId));
+      }
+      return buildUnfilteredDeltaQuery('certificates', scopeKey);
+    },
+  });
 }
 
 export async function createCertificateDoc(
@@ -1027,51 +1170,37 @@ export function subscribeLanguageCertificates(
   onUpdate: (items: LanguageCertificate[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('languageCertificates', list => {
+  const sortAndFilter = (list: any[]) => {
     const active = list.filter(c => !c.isDeleted);
     active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      if (!scope.studentId) return unsubLocal;
-      fsQuery = query(collection(db, 'languageCertificates'), where('studentId', '==', scope.studentId));
-    } else {
-      deltaKey = scope?.role === 'supervisor' ? 'sup' : 'all';
-      fsQuery = buildUnfilteredDeltaQuery('languageCertificates', deltaKey);
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: LanguageCertificate[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as LanguageCertificate);
-          });
-          offlineStore.syncFromFirestore('languageCertificates', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('languageCertificates', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('languageCertificates', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('languageCertificates', err);
+  if (scope?.role === 'student' && !scope.studentId) {
+    return offlineStore.subscribe('languageCertificates', list => onUpdate(sortAndFilter(list)));
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  const scopeKey =
+    scope?.role === 'student'
+      ? `stu_${scope.studentId}`
+      : scope?.role === 'supervisor'
+      ? 'sup'
+      : 'all';
+
+  return subscribeDeltaCooldown<LanguageCertificate>({
+    collectionName: 'languageCertificates',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scope?.role !== 'student',
+    buildQuery: () => {
+      if (scope?.role === 'student' && scope.studentId) {
+        return query(collection(db, 'languageCertificates'), where('studentId', '==', scope.studentId));
+      }
+      return buildUnfilteredDeltaQuery('languageCertificates', scopeKey);
+    },
+  });
 }
 
 export async function createLanguageCertificate(
@@ -1239,41 +1368,18 @@ export async function bulkUpdateLanguageCertificatesFile(
 
 // ----------------- EVENTS -----------------
 export function subscribeEvents(onUpdate: (items: EventItem[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('events', list => {
-    const active = list.filter(e => !e.isDeleted);
-    active.sort((a, b) => new Date(b.date || b.createdAt || 0).getTime() - new Date(a.date || a.createdAt || 0).getTime());
-    onUpdate(active);
+  return subscribeDeltaCooldown<EventItem>({
+    collectionName: 'events',
+    scopeKey: 'all',
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(e => !e.isDeleted);
+      active.sort((a, b) => new Date(b.date || b.createdAt || 0).getTime() - new Date(a.date || a.createdAt || 0).getTime());
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const fsQuery = buildUnfilteredDeltaQuery('events', 'all');
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: EventItem[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as EventItem);
-          });
-          offlineStore.syncFromFirestore('events', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('events', 'all');
-        }
-      },
-      error => {
-        handleSubscriptionError('events', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('events', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export async function createEventDoc(
@@ -1373,6 +1479,7 @@ export async function updateEventDoc(
   }
 
   offlineStore.saveItem('events', updatedEvent);
+  notifyCollectionMutated('events');
 
   // 3. Persist to Firestore with timeout and setDoc with merge: true
   try {
@@ -1619,41 +1726,18 @@ export async function deleteEventDoc(
 
 // ----------------- ANNOUNCEMENTS -----------------
 export function subscribeAnnouncements(onUpdate: (items: Announcement[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('announcements', list => {
-    const active = list.filter(a => !a.isDeleted);
-    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
+  return subscribeDeltaCooldown<Announcement>({
+    collectionName: 'announcements',
+    scopeKey: 'all',
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(a => !a.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const fsQuery = buildUnfilteredDeltaQuery('announcements', 'all');
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: Announcement[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as Announcement);
-          });
-          offlineStore.syncFromFirestore('announcements', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('announcements', 'all');
-        }
-      },
-      error => {
-        handleSubscriptionError('announcements', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('announcements', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export async function createAnnouncementDoc(
@@ -1711,6 +1795,7 @@ export async function updateAnnouncementDoc(
       ...cleanUpdates,
     });
   }
+  notifyCollectionMutated('announcements');
 
   try {
     await withFirestoreTimeout(
@@ -1846,75 +1931,31 @@ export async function fetchStudentsPaginated(
 
 // ----------------- AUDIT LOGS -----------------
 export function subscribeAuditLogs(onUpdate: (logs: AuditLog[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('auditLogs', list => {
-    list.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-    onUpdate(list);
+  return subscribeDeltaCooldown<AuditLog>({
+    collectionName: 'auditLogs',
+    scopeKey: 'admin',
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const sorted = [...list];
+      sorted.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+      return sorted;
+    },
+    onUpdate,
+    markDelta: false,
+    buildQuery: () => query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(50)),
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const q = query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(50));
-    unsubFirestore = onSnapshot(
-      q,
-      snapshot => {
-        if (!snapshot.empty) {
-          const list: AuditLog[] = [];
-          snapshot.forEach(docSnap => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as AuditLog);
-          });
-          offlineStore.syncFromFirestore('auditLogs', list);
-        }
-      },
-      error => {
-        handleSubscriptionError('auditLogs', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('auditLogs', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 // ----------------- USERS & ADMINS -----------------
 export function subscribeUsers(onUpdate: (users: UserAccount[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('users', list => {
-    const sorted = [...list].sort((a, b) => (a.fullName || '').localeCompare(b.fullName || ''));
-    onUpdate(sorted);
+  return subscribeDeltaCooldown<UserAccount>({
+    collectionName: 'users',
+    scopeKey: 'admin',
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => [...list].sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '')),
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const fsQuery = buildUnfilteredDeltaQuery('users', 'admin');
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: UserAccount[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as UserAccount);
-          });
-          offlineStore.syncFromFirestore('users', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('users', 'admin');
-        }
-      },
-      error => {
-        handleSubscriptionError('users', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('users', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export async function toggleUserActiveStatus(
@@ -1923,9 +1964,12 @@ export async function toggleUserActiveStatus(
   actor: { id: string; fullName: string; role: UserRole }
 ) {
   const newStatus = !currentStatus;
+  const nowIso = new Date().toISOString();
+  offlineStore.saveItem('users', { id: userId, isActive: newStatus, updatedAt: nowIso });
+  notifyCollectionMutated('users');
   await updateDoc(doc(db, 'users', userId), {
     isActive: newStatus,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   });
   await logAuditAction(
     actor,
@@ -1941,9 +1985,12 @@ export async function updateUserRole(
   newRole: UserRole,
   actor: { id: string; fullName: string; role: UserRole }
 ) {
+  const nowIso = new Date().toISOString();
+  offlineStore.saveItem('users', { id: userId, role: newRole, updatedAt: nowIso });
+  notifyCollectionMutated('users');
   await updateDoc(doc(db, 'users', userId), {
     role: newRole,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   });
   await logAuditAction(
     actor,
@@ -1958,6 +2005,8 @@ export async function deleteUserAccount(
   userId: string,
   actor: { id: string; fullName: string; role: UserRole }
 ) {
+  offlineStore.deleteItem('users', userId, false);
+  notifyCollectionMutated('users');
   await deleteDoc(doc(db, 'users', userId));
   await logAuditAction(
     actor,
@@ -2946,6 +2995,7 @@ export async function restoreDocument(
   entityLabel: string,
   actor: { id: string; fullName: string; role: UserRole }
 ): Promise<void> {
+  notifyCollectionMutated(collectionName);
   const ref = doc(db, collectionName, id);
   const now = new Date().toISOString();
 
@@ -3666,6 +3716,7 @@ export async function saveTopActiveStudents(
       8000
     );
     offlineStore.applyFeaturedStudents(assignments);
+    notifyCollectionMutated('featuredStudents');
   } catch (err: any) {
     console.warn('Could not save featuredStudents setting document:', err?.message || err);
   }
@@ -3692,34 +3743,42 @@ export async function saveTopActiveStudents(
 }
 
 /**
- * Real-time listener for settings/featuredStudents
- * Ensures ALL devices (phones, tablets, PCs, guests and authenticated users) see the EXACT same Top-3 students.
+ * Cooldown-gated fetcher for settings/featuredStudents (also hydrated via /api/public-feed)
  */
 export function subscribeFeaturedStudents(
   onUpdate: (assignments: TopStudentAssignment[]) => void
 ): Unsubscribe {
-  let unsub = () => {};
-  try {
-    const settingsRef = doc(db, 'settings', 'featuredStudents');
-    unsub = onSnapshot(
-      settingsRef,
-      snap => {
-        if (snap.exists()) {
+  if (isWithinCooldown('featuredStudents', 'all', CATALOG_SYNC_COOLDOWN_MS)) {
+    return () => {};
+  }
+
+  let cancelled = false;
+  const syncKey = 'featuredStudents:all';
+  if (!inFlightCollectionSyncs.has(syncKey)) {
+    const syncPromise = (async () => {
+      try {
+        const settingsRef = doc(db, 'settings', 'featuredStudents');
+        const snap = await withFirestoreTimeout(getDoc(settingsRef), 8000);
+        if (!cancelled && snap.exists()) {
           const data = snap.data();
           if (Array.isArray(data.assignments)) {
             offlineStore.applyFeaturedStudents(data.assignments);
             onUpdate(data.assignments);
           }
         }
-      },
-      err => {
+        markCooldownSynced('featuredStudents', 'all', false);
+      } catch (err) {
         handleSubscriptionError('featuredStudents', err);
+      } finally {
+        inFlightCollectionSyncs.delete(syncKey);
       }
-    );
-  } catch (err) {
-    handleSubscriptionError('featuredStudents', err);
+    })();
+    inFlightCollectionSyncs.set(syncKey, syncPromise);
   }
-  return unsub;
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 // ----------------- EXTRACURRICULAR CLUBS (TO'GARAKLAR) -----------------
@@ -3728,102 +3787,56 @@ export function subscribeClubs(
   onUpdate: (items: ClubItem[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('clubs', list => {
-    const active = list.filter(c => !c.isDeleted);
-    active.sort((a, b) => (a.orderNumber || 999) - (b.orderNumber || 999));
-    onUpdate(active);
-  });
-
-  let unsubFirestore = () => {};
-  try {
-    const deltaKey = 'all';
-    const fsQuery = buildUnfilteredDeltaQuery('clubs', deltaKey);
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: ClubItem[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as ClubItem);
-          });
-          offlineStore.syncFromFirestore('clubs', list);
-        } else if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
-          // Only admins trigger auto-seeding if Firestore collection has no records
-          seedClubsToFirestoreIfEmpty().catch(err => {
-            console.warn('Auto-seed clubs notice:', err);
-          });
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('clubs', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('clubs', error);
+  return subscribeDeltaCooldown<ClubItem>({
+    collectionName: 'clubs',
+    scopeKey: 'all',
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(c => !c.isDeleted);
+      active.sort((a, b) => (a.orderNumber || 999) - (b.orderNumber || 999));
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
+    onEmptyAfterSync: () => {
+      if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
+        seedClubsToFirestoreIfEmpty().catch(err => {
+          console.warn('Auto-seed clubs notice:', err);
+        });
       }
-    );
-  } catch (err) {
-    handleSubscriptionError('clubs', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+    },
+  });
 }
 
 export function subscribeClubEnrollments(
   onUpdate: (items: ClubEnrollment[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('clubEnrollments', list => {
-    const active = list.filter(e => e.status !== 'Bekor qilingan');
-    onUpdate(active);
-  });
+  const sortAndFilter = (list: any[]) => list.filter(e => e.status !== 'Bekor qilingan');
 
-  // Public guests do not need to download private enrollment records
   if (!scope?.userId) {
-    return unsubLocal;
+    return offlineStore.subscribe('clubEnrollments', list => onUpdate(sortAndFilter(list)));
+  }
+  if (scope.role === 'student' && !scope.studentId) {
+    return offlineStore.subscribe('clubEnrollments', list => onUpdate(sortAndFilter(list)));
   }
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
+  const scopeKey = scope.role === 'student' ? `stu_${scope.studentId}` : scope.role || 'auth';
 
-    if (scope.role === 'student') {
-      if (!scope.studentId) return unsubLocal;
-      fsQuery = query(collection(db, 'clubEnrollments'), where('studentId', '==', scope.studentId));
-    } else {
-      deltaKey = scope.role || 'auth';
-      fsQuery = buildUnfilteredDeltaQuery('clubEnrollments', deltaKey);
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: ClubEnrollment[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as ClubEnrollment);
-          });
-          offlineStore.syncFromFirestore('clubEnrollments', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('clubEnrollments', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('clubEnrollments', error);
+  return subscribeDeltaCooldown<ClubEnrollment>({
+    collectionName: 'clubEnrollments',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scope.role !== 'student',
+    buildQuery: () => {
+      if (scope.role === 'student' && scope.studentId) {
+        return query(collection(db, 'clubEnrollments'), where('studentId', '==', scope.studentId));
       }
-    );
-  } catch (err) {
-    handleSubscriptionError('clubEnrollments', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+      return buildUnfilteredDeltaQuery('clubEnrollments', scopeKey);
+    },
+  });
 }
 
 export async function createClub(
@@ -4036,97 +4049,64 @@ export async function seedClubsToFirestoreIfEmpty(): Promise<void> {
 // ============================================================================
 
 export function subscribeOlympiadTests(onUpdate: (tests: OlympiadTest[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('olympiadTests', list => {
-    const active = list.filter(t => !t.isDeleted);
-    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
+  return subscribeDeltaCooldown<OlympiadTest>({
+    collectionName: 'olympiadTests',
+    scopeKey: 'all',
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(t => !t.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const fsQuery = buildUnfilteredDeltaQuery('olympiadTests', 'all');
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: OlympiadTest[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as OlympiadTest);
-          });
-          offlineStore.syncFromFirestore('olympiadTests', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('olympiadTests', 'all');
-        }
-      },
-      error => {
-        handleSubscriptionError('olympiadTests', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('olympiadTests', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export function subscribeOlympiadAttempts(
   onUpdate: (attempts: OlympiadAttempt[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('olympiadAttempts', list => {
+  const sortAndFilter = (list: any[]) => {
     const active = list.filter(a => !a.isDeleted);
     active.sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime());
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      if (!scope.studentId) return unsubLocal;
-      fsQuery = query(collection(db, 'olympiadAttempts'), where('studentId', '==', scope.studentId));
-    } else if (scope?.role === 'supervisor') {
-      if (!scope.supervisorId) return unsubLocal;
-      fsQuery = query(collection(db, 'olympiadAttempts'), where('supervisorId', '==', scope.supervisorId));
-    } else if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
-      deltaKey = 'all';
-      fsQuery = buildUnfilteredDeltaQuery('olympiadAttempts', deltaKey);
-    } else {
-      return unsubLocal;
-    }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: OlympiadAttempt[] = [];
-          snapshot.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as OlympiadAttempt);
-          });
-          offlineStore.syncFromFirestore('olympiadAttempts', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('olympiadAttempts', deltaKey);
-        }
-      },
-      error => {
-        handleSubscriptionError('olympiadAttempts', error);
-      }
-    );
-  } catch (err) {
-    handleSubscriptionError('olympiadAttempts', err);
+  if (scope?.role === 'student' && !scope.studentId) {
+    return offlineStore.subscribe('olympiadAttempts', list => onUpdate(sortAndFilter(list)));
+  }
+  if (scope?.role === 'supervisor' && !scope.supervisorId) {
+    return offlineStore.subscribe('olympiadAttempts', list => onUpdate(sortAndFilter(list)));
+  }
+  if (scope?.role !== 'student' && scope?.role !== 'supervisor' && scope?.role !== 'admin' && scope?.role !== 'superAdmin') {
+    return offlineStore.subscribe('olympiadAttempts', list => onUpdate(sortAndFilter(list)));
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  const scopeKey =
+    scope.role === 'student'
+      ? `stu_${scope.studentId}`
+      : scope.role === 'supervisor'
+      ? `sup_${scope.supervisorId}`
+      : 'all';
+
+  return subscribeDeltaCooldown<OlympiadAttempt>({
+    collectionName: 'olympiadAttempts',
+    scopeKey,
+    cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    sortAndFilter,
+    onUpdate,
+    markDelta: scopeKey === 'all',
+    buildQuery: () => {
+      if (scope.role === 'student' && scope.studentId) {
+        return query(collection(db, 'olympiadAttempts'), where('studentId', '==', scope.studentId));
+      }
+      if (scope.role === 'supervisor' && scope.supervisorId) {
+        return query(collection(db, 'olympiadAttempts'), where('supervisorId', '==', scope.supervisorId));
+      }
+      return buildUnfilteredDeltaQuery('olympiadAttempts', 'all');
+    },
+  });
 }
 
 export async function getOlympiadLeaderboard(olympiadId: string): Promise<OlympiadAttempt[]> {
@@ -4508,37 +4488,18 @@ export async function checkInStudentForEvent(
 // ============================================================================
 
 export function subscribeScholarships(onUpdate: (items: ScholarshipProgram[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('scholarships', list => {
-    const active = list.filter(s => !s.isDeleted);
-    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
+  return subscribeDeltaCooldown<ScholarshipProgram>({
+    collectionName: 'scholarships',
+    scopeKey: 'all',
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(s => !s.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const fsQuery = buildUnfilteredDeltaQuery('scholarships', 'all');
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: ScholarshipProgram[] = [];
-          snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ScholarshipProgram));
-          offlineStore.syncFromFirestore('scholarships', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('scholarships', 'all');
-        }
-      },
-      err => handleSubscriptionError('scholarships', err)
-    );
-  } catch (err) {
-    handleSubscriptionError('scholarships', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export async function createScholarship(
@@ -4588,7 +4549,7 @@ export function subscribeScholarshipApplications(
   onUpdate: (items: ScholarshipApplication[]) => void,
   scope?: SubscriptionScope
 ): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('scholarshipApplications', list => {
+  const sortAndFilter = (list: any[]) => {
     let active = list.filter(a => !a.isDeleted);
     if (scope?.role === 'student') {
       const targetIds = new Set([scope.studentId, scope.userId].filter(Boolean));
@@ -4597,47 +4558,37 @@ export function subscribeScholarshipApplications(
       active = [];
     }
     active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
-  });
+    return active;
+  };
 
-  let unsubFirestore = () => {};
-  try {
-    let fsQuery: any;
-    let deltaKey: string | null = null;
-
-    if (scope?.role === 'student') {
-      const targetStudentId = scope.studentId || scope.userId;
-      if (!targetStudentId) return unsubLocal;
-      fsQuery = query(collection(db, 'scholarshipApplications'), where('studentId', '==', targetStudentId));
-    } else if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
-      deltaKey = 'all';
-      fsQuery = buildUnfilteredDeltaQuery('scholarshipApplications', deltaKey);
-    } else {
-      return unsubLocal;
+  if (scope?.role === 'student') {
+    const targetStudentId = scope.studentId || scope.userId;
+    if (!targetStudentId) {
+      return offlineStore.subscribe('scholarshipApplications', list => onUpdate(sortAndFilter(list)));
     }
-
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: ScholarshipApplication[] = [];
-          snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ScholarshipApplication));
-          offlineStore.syncFromFirestore('scholarshipApplications', list);
-        }
-        if (deltaKey && !snapshot.metadata?.fromCache) {
-          markDeltaSynced('scholarshipApplications', deltaKey);
-        }
-      },
-      err => handleSubscriptionError('scholarshipApplications', err)
-    );
-  } catch (err) {
-    handleSubscriptionError('scholarshipApplications', err);
+    return subscribeDeltaCooldown<ScholarshipApplication>({
+      collectionName: 'scholarshipApplications',
+      scopeKey: `stu_${targetStudentId}`,
+      cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+      sortAndFilter,
+      onUpdate,
+      markDelta: false,
+      buildQuery: () => query(collection(db, 'scholarshipApplications'), where('studentId', '==', targetStudentId)),
+    });
   }
 
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
+  if (scope?.role === 'admin' || scope?.role === 'superAdmin') {
+    return subscribeDeltaCooldown<ScholarshipApplication>({
+      collectionName: 'scholarshipApplications',
+      scopeKey: 'all',
+      cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+      sortAndFilter,
+      onUpdate,
+      markDelta: true,
+    });
+  }
+
+  return offlineStore.subscribe('scholarshipApplications', list => onUpdate(sortAndFilter(list)));
 }
 
 export async function submitScholarshipApplication(
@@ -4696,37 +4647,18 @@ export async function reviewScholarshipApplication(
 // ============================================================================
 
 export function subscribePolls(onUpdate: (items: PollItem[]) => void): Unsubscribe {
-  const unsubLocal = offlineStore.subscribe('polls', list => {
-    const active = list.filter(p => !p.isDeleted);
-    active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    onUpdate(active);
+  return subscribeDeltaCooldown<PollItem>({
+    collectionName: 'polls',
+    scopeKey: 'all',
+    cooldownMs: CATALOG_SYNC_COOLDOWN_MS,
+    sortAndFilter: list => {
+      const active = list.filter(p => !p.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      return active;
+    },
+    onUpdate,
+    markDelta: true,
   });
-
-  let unsubFirestore = () => {};
-  try {
-    const fsQuery = buildUnfilteredDeltaQuery('polls', 'all');
-    unsubFirestore = onSnapshot(
-      fsQuery,
-      (snapshot: any) => {
-        if (!snapshot.empty) {
-          const list: PollItem[] = [];
-          snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as PollItem));
-          offlineStore.syncFromFirestore('polls', list);
-        }
-        if (!snapshot.metadata?.fromCache) {
-          markDeltaSynced('polls', 'all');
-        }
-      },
-      err => handleSubscriptionError('polls', err)
-    );
-  } catch (err) {
-    handleSubscriptionError('polls', err);
-  }
-
-  return () => {
-    unsubLocal();
-    unsubFirestore();
-  };
 }
 
 export async function createPoll(

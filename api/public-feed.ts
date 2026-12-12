@@ -1,0 +1,436 @@
+import fs from 'fs';
+import path from 'path';
+
+const FEED_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes RAM cache across all users
+const QUOTA_CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
+const DELTA_OVERLAP_MS = 5 * 60 * 1000;
+const MIN_BUST_GAP_MS = 5000;
+
+const PUBLIC_COLLECTIONS = [
+  'events',
+  'announcements',
+  'clubs',
+  'olympiadTests',
+  'polls',
+  'scholarships',
+] as const;
+
+type PublicCollectionName = (typeof PUBLIC_COLLECTIONS)[number];
+
+interface FirestoreRuntimeConfig {
+  projectId: string;
+  databaseId: string;
+  apiKey: string;
+}
+
+class QuotaExceededError extends Error {
+  status = 429;
+  constructor(message: string) {
+    super(message);
+    this.name = 'QuotaExceededError';
+  }
+}
+
+let cachedFsConfig: FirestoreRuntimeConfig | null = null;
+let firestoreReadBlockedUntil = 0;
+let lastFeedFetchedAtMs = 0;
+let lastRefreshRequestedAtMs = 0;
+let lastBustAtMs = 0;
+let inFlightFetch: Promise<Record<string, any>> | null = null;
+
+const collectionStores = new Map<PublicCollectionName, Map<string, Record<string, any>>>();
+const initializedCollections = new Set<PublicCollectionName>();
+const lastSyncIsoByCollection = new Map<string, string>();
+let featuredStudentsCache: any[] = [];
+let featuredInitialized = false;
+
+function setCorsHeaders(res: any) {
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+}
+
+function sendJson(res: any, status: number, payload: Record<string, any>) {
+  if (typeof res.status === 'function') {
+    return res.status(status).json(payload);
+  }
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  return res.end(JSON.stringify(payload));
+}
+
+function getFirestoreConfig(): FirestoreRuntimeConfig {
+  if (cachedFsConfig) return cachedFsConfig;
+
+  let diskCfg: Record<string, any> = {};
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    '/var/task/firebase-applet-config.json',
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        diskCfg = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        break;
+      }
+    } catch {
+      // ignore disk fallback failure
+    }
+  }
+
+  const projectId = String(
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+      process.env.FIREBASE_PROJECT_ID ||
+      diskCfg.projectId ||
+      'gen-lang-client-0838073296'
+  ).trim();
+
+  const databaseId = String(
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+      process.env.FIREBASE_DATABASE_ID ||
+      diskCfg.firestoreDatabaseId ||
+      'ai-studio-remixiqtidorlita-781ff66a-fba6-4477-a01a-1d3625236339'
+  ).trim();
+
+  const apiKey = String(
+    process.env.VITE_FIREBASE_API_KEY ||
+      process.env.FIREBASE_API_KEY ||
+      diskCfg.apiKey ||
+      ''
+  ).trim();
+
+  cachedFsConfig = { projectId, databaseId, apiKey };
+  return cachedFsConfig;
+}
+
+function buildFsBaseUrl(): { baseUrl: string; keyParam: string } {
+  const cfg = getFirestoreConfig();
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents`;
+  const keyParam = cfg.apiKey ? `key=${encodeURIComponent(cfg.apiKey)}` : '';
+  return { baseUrl, keyParam };
+}
+
+function appendQuery(url: string, extraParams: string[]): string {
+  const { keyParam } = buildFsBaseUrl();
+  const parts = [...extraParams];
+  if (keyParam) parts.push(keyParam);
+  const filtered = parts.filter(Boolean);
+  if (filtered.length === 0) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}${filtered.join('&')}`;
+}
+
+function decodeFsValue(wrapped: any): any {
+  if (!wrapped || typeof wrapped !== 'object') return undefined;
+  if ('nullValue' in wrapped) return null;
+  if ('booleanValue' in wrapped) return Boolean(wrapped.booleanValue);
+  if ('integerValue' in wrapped) return Number(wrapped.integerValue);
+  if ('doubleValue' in wrapped) return Number(wrapped.doubleValue);
+  if ('stringValue' in wrapped) return String(wrapped.stringValue);
+  if ('timestampValue' in wrapped) return String(wrapped.timestampValue);
+  if ('arrayValue' in wrapped) {
+    const vals = wrapped.arrayValue?.values;
+    return Array.isArray(vals) ? vals.map(decodeFsValue) : [];
+  }
+  if ('mapValue' in wrapped) {
+    return decodeFsFields(wrapped.mapValue?.fields || {});
+  }
+  return undefined;
+}
+
+function decodeFsFields(fields: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = decodeFsValue(v);
+  }
+  return out;
+}
+
+async function fetchCollectionFull(collectionName: PublicCollectionName): Promise<Record<string, any>[]> {
+  if (Date.now() < firestoreReadBlockedUntil) {
+    throw new QuotaExceededError('Firestore read circuit breaker active');
+  }
+
+  const { baseUrl } = buildFsBaseUrl();
+  const docs: Record<string, any>[] = [];
+  let pageToken = '';
+
+  for (let page = 0; page < 5; page++) {
+    const params = ['pageSize=300'];
+    if (pageToken) params.push(`pageToken=${encodeURIComponent(pageToken)}`);
+    const url = appendQuery(`${baseUrl}/${encodeURIComponent(collectionName)}`, params);
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(url, { method: 'GET', signal: controller.signal });
+      clearTimeout(timeout);
+      if (resp.status === 429) {
+        firestoreReadBlockedUntil = Date.now() + QUOTA_CIRCUIT_BREAKER_MS;
+        throw new QuotaExceededError('Firestore daily quota exceeded');
+      }
+      if (!resp.ok) {
+        throw new Error(`Firestore list failed (${resp.status})`);
+      }
+      const json: any = await resp.json();
+      const rawDocs = Array.isArray(json.documents) ? json.documents : [];
+      for (const docItem of rawDocs) {
+        if (!docItem?.fields) continue;
+        const parts = String(docItem.name || '').split('/');
+        const id = parts[parts.length - 1] || '';
+        if (!id) continue;
+        docs.push({ id, ...decodeFsFields(docItem.fields) });
+      }
+      if (!json.nextPageToken) break;
+      pageToken = String(json.nextPageToken);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  return docs;
+}
+
+async function fetchCollectionDelta(
+  collectionName: PublicCollectionName,
+  sinceIso: string
+): Promise<Record<string, any>[]> {
+  if (Date.now() < firestoreReadBlockedUntil) {
+    throw new QuotaExceededError('Firestore read circuit breaker active');
+  }
+
+  const { baseUrl } = buildFsBaseUrl();
+  const url = appendQuery(`${baseUrl}:runQuery`, []);
+  const body = {
+    structuredQuery: {
+      from: [{ collectionId: collectionName }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'updatedAt' },
+          op: 'GREATER_THAN_OR_EQUAL',
+          value: { stringValue: sinceIso },
+        },
+      },
+      limit: 300,
+    },
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (resp.status === 429) {
+      firestoreReadBlockedUntil = Date.now() + QUOTA_CIRCUIT_BREAKER_MS;
+      throw new QuotaExceededError('Firestore daily quota exceeded');
+    }
+    if (!resp.ok) {
+      throw new Error(`Firestore delta query failed (${resp.status})`);
+    }
+    const rows: any[] = await resp.json();
+    const docs: Record<string, any>[] = [];
+    for (const row of rows) {
+      if (row?.document?.fields) {
+        const parts = String(row.document.name || '').split('/');
+        const id = parts[parts.length - 1] || '';
+        if (!id) continue;
+        docs.push({ id, ...decodeFsFields(row.document.fields) });
+      }
+    }
+    return docs;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchFeaturedStudentsDoc(): Promise<any[] | null> {
+  if (Date.now() < firestoreReadBlockedUntil) {
+    throw new QuotaExceededError('Firestore read circuit breaker active');
+  }
+
+  const { baseUrl } = buildFsBaseUrl();
+  const url = appendQuery(`${baseUrl}/settings/featuredStudents`, []);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await fetch(url, { method: 'GET', signal: controller.signal });
+    clearTimeout(timeout);
+    if (resp.status === 404) return [];
+    if (resp.status === 429) {
+      firestoreReadBlockedUntil = Date.now() + QUOTA_CIRCUIT_BREAKER_MS;
+      throw new QuotaExceededError('Firestore daily quota exceeded');
+    }
+    if (!resp.ok) return null;
+    const json: any = await resp.json();
+    const decoded = decodeFsFields(json.fields || {});
+    return Array.isArray(decoded.assignments) ? decoded.assignments : [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function getCollectionArray(name: PublicCollectionName): Record<string, any>[] {
+  const map = collectionStores.get(name);
+  if (!map) return [];
+  return Array.from(map.values());
+}
+
+function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, any> {
+  return {
+    ok: true,
+    events: getCollectionArray('events'),
+    announcements: getCollectionArray('announcements'),
+    clubs: getCollectionArray('clubs'),
+    olympiadTests: getCollectionArray('olympiadTests'),
+    polls: getCollectionArray('polls'),
+    scholarships: getCollectionArray('scholarships'),
+    featuredStudents: featuredStudentsCache,
+    initializedCollections: Array.from(initializedCollections),
+    featuredInitialized,
+    syncedAt: lastFeedFetchedAtMs ? new Date(lastFeedFetchedAtMs).toISOString() : new Date().toISOString(),
+    ...extra,
+  };
+}
+
+async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<string, any>> {
+  const now = Date.now();
+
+  if (!forceDeltaRefresh && lastFeedFetchedAtMs > 0 && now - lastFeedFetchedAtMs < FEED_CACHE_TTL_MS) {
+    return buildSnapshotResponse({ cached: true });
+  }
+
+  if (now < firestoreReadBlockedUntil) {
+    return buildSnapshotResponse({
+      cached: initializedCollections.size > 0,
+      fallback: initializedCollections.size === 0,
+      quotaLimited: true,
+    });
+  }
+
+  if (inFlightFetch) {
+    return inFlightFetch;
+  }
+
+  inFlightFetch = (async () => {
+    let hitQuota = false;
+
+    const tasks = PUBLIC_COLLECTIONS.map(async colName => {
+      if (hitQuota) return;
+      try {
+        const isWarm = initializedCollections.has(colName);
+        const lastIso = lastSyncIsoByCollection.get(colName);
+        let docs: Record<string, any>[];
+
+        if (isWarm && lastIso) {
+          const overlapIso = new Date(Math.max(0, Date.parse(lastIso) - DELTA_OVERLAP_MS)).toISOString();
+          docs = await fetchCollectionDelta(colName, overlapIso);
+          let map = collectionStores.get(colName);
+          if (!map) {
+            map = new Map();
+            collectionStores.set(colName, map);
+          }
+          for (const d of docs) {
+            map.set(String(d.id), d);
+          }
+        } else {
+          docs = await fetchCollectionFull(colName);
+          const map = new Map<string, Record<string, any>>();
+          for (const d of docs) {
+            map.set(String(d.id), d);
+          }
+          collectionStores.set(colName, map);
+          initializedCollections.add(colName);
+        }
+
+        lastSyncIsoByCollection.set(colName, new Date().toISOString());
+      } catch (err: any) {
+        if (err instanceof QuotaExceededError) {
+          hitQuota = true;
+        }
+      }
+    });
+
+    const featuredTask = (async () => {
+      if (hitQuota) return;
+      try {
+        const list = await fetchFeaturedStudentsDoc();
+        if (Array.isArray(list)) {
+          featuredStudentsCache = list;
+          featuredInitialized = true;
+        }
+      } catch (err: any) {
+        if (err instanceof QuotaExceededError) {
+          hitQuota = true;
+        }
+      }
+    })();
+
+    await Promise.all([...tasks, featuredTask]);
+
+    if (initializedCollections.size > 0 || featuredInitialized) {
+      lastFeedFetchedAtMs = Date.now();
+    }
+
+    return buildSnapshotResponse({
+      cached: false,
+      quotaLimited: hitQuota,
+      fallback: hitQuota && initializedCollections.size === 0,
+    });
+  })();
+
+  try {
+    return await inFlightFetch;
+  } finally {
+    inFlightFetch = null;
+  }
+}
+
+export default async function handler(req: any, res: any) {
+  setCorsHeaders(res);
+
+  if (req.method === 'OPTIONS') {
+    return typeof res.status === 'function' ? res.status(200).end() : res.end();
+  }
+
+  if (req.method === 'POST') {
+    const now = Date.now();
+    if (now - lastBustAtMs >= MIN_BUST_GAP_MS) {
+      lastBustAtMs = now;
+      lastFeedFetchedAtMs = 0; // Keep initializedCollections so next GET uses lightweight delta queries!
+    }
+    return sendJson(res, 200, { ok: true, invalidated: true });
+  }
+
+  if (req.method !== 'GET') {
+    return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+  }
+
+  const refreshParam =
+    req?.query?.refresh === '1' ||
+    String(req?.url || '').includes('refresh=1');
+
+  const now = Date.now();
+  const allowManualRefresh = refreshParam && now - lastRefreshRequestedAtMs >= MIN_BUST_GAP_MS;
+  if (allowManualRefresh) {
+    lastRefreshRequestedAtMs = now;
+  }
+
+  if (allowManualRefresh) {
+    res.setHeader('Cache-Control', 'no-store');
+  } else {
+    res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=300');
+  }
+
+  try {
+    const data = await refreshPublicFeed(allowManualRefresh);
+    return sendJson(res, 200, data);
+  } catch (err: any) {
+    return sendJson(res, 200, buildSnapshotResponse({ fallback: true, error: err?.message || 'feed_error' }));
+  }
+}

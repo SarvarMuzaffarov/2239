@@ -1,7 +1,30 @@
-import React, { useState } from 'react';
-import { LogIn, UserPlus, Eye, EyeOff, Lock, Phone, User, BookOpen, Users, ChevronRight, ChevronLeft, Check, X, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import {
+  LogIn,
+  UserPlus,
+  Eye,
+  EyeOff,
+  Lock,
+  Phone,
+  User,
+  BookOpen,
+  Users,
+  ChevronRight,
+  ChevronLeft,
+  Check,
+  X,
+  ShieldAlert,
+  CheckCircle2,
+  Send,
+  KeyRound,
+  ArrowLeft,
+  ExternalLink,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
 import { loginWithPhone, registerStudent } from '../services/authService';
-import { formatUzbekPhone, validatePasswordStrength } from '../lib/crypto';
+import { formatUzbekPhone, normalizePhone, validatePasswordStrength } from '../lib/crypto';
+import { offlineStore } from '../lib/offlineStore';
 import { DirectionSelect } from './DirectionSelect';
 import { SupervisorSelect } from './SupervisorSelect';
 import { isValidDirection, canonicalizeDirection } from '../constants/directions';
@@ -56,6 +79,185 @@ export const AuthView: React.FC<Props> = ({
 
   // Step validation error message
   const [stepError, setStepError] = useState('');
+
+  // Telegram Bot Password Reset state (strictly Student & Supervisor only)
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [resetStep, setResetStep] = useState<'phone' | 'bot_wait' | 'confirm'>('phone');
+  const [resetPhone, setResetPhone] = useState('+998 ');
+  const [resetCode, setResetCode] = useState('');
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [isResetLoading, setIsResetLoading] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetInfo, setResetInfo] = useState('');
+  const [resetRoleLabel, setResetRoleLabel] = useState('');
+  const [resetChallengeToken, setResetChallengeToken] = useState('');
+  const [cooldownSec, setCooldownSec] = useState(0);
+  const [botStatus, setBotStatus] = useState<{
+    checked: boolean;
+    configured: boolean;
+    botUsername: string | null;
+    botUrl: string | null;
+  }>({ checked: false, configured: false, botUsername: null, botUrl: null });
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const timer = setInterval(() => {
+      setCooldownSec(prev => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownSec]);
+
+  const openForgotPassword = async () => {
+    const prefill = loginPhone.replace(/\D/g, '').length > 3 ? loginPhone : '+998 ';
+    setResetPhone(prefill);
+    setResetCode('');
+    setResetPassword('');
+    setResetConfirmPassword('');
+    setResetError('');
+    setResetInfo('');
+    setResetRoleLabel('');
+    setResetChallengeToken('');
+    setResetStep('phone');
+    setShowForgotPassword(true);
+
+    try {
+      const resp = await fetch('/api/telegram/reset?action=status');
+      const data = await resp.json();
+      setBotStatus({
+        checked: true,
+        configured: Boolean(data?.configured),
+        botUsername: data?.botUsername || null,
+        botUrl: data?.botUrl || null,
+      });
+    } catch {
+      setBotStatus(prev => ({ ...prev, checked: true, configured: false }));
+    }
+  };
+
+  const handleRequestResetCode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setResetError('');
+    setResetInfo('');
+
+    const digits = resetPhone.replace(/\D/g, '');
+    if (digits.length !== 12 || !digits.startsWith('998')) {
+      setResetError('To‘g‘ri O‘zbekiston telefon raqamini kiriting (+998 ...).');
+      return;
+    }
+
+    setIsResetLoading(true);
+    try {
+      const resp = await fetch('/api/telegram/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'request_code',
+          phone: normalizePhone(resetPhone),
+        }),
+      });
+      const data = await resp.json();
+
+      if (!resp.ok || !data?.ok) {
+        if (data?.cooldownSeconds) {
+          setCooldownSec(Number(data.cooldownSeconds));
+        }
+        setResetError(data?.error || 'Kod so‘rashda xatolik yuz berdi.');
+        return;
+      }
+
+      setResetRoleLabel(data.roleLabel || '');
+      setResetChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : '');
+      if (data.botUsername || data.botUrl) {
+        setBotStatus({
+          checked: true,
+          configured: true,
+          botUsername: data.botUsername || null,
+          botUrl: data.botUrl || null,
+        });
+      }
+
+      if (data.sent) {
+        setCooldownSec(45);
+        setResetInfo(data.message || '6 xonali tasdiqlash kodi Telegramingizga yuborildi.');
+        setResetStep('confirm');
+      } else {
+        setResetInfo(
+          data.message ||
+            'Telegram botga kirib «📱 Telefon raqamimni yuborish» tugmasini bosing — kod darhol botga keladi.'
+        );
+        setResetStep('bot_wait');
+      }
+    } catch {
+      setResetError('Server bilan bog‘lanishda xatolik yuz berdi. Internetni tekshiring.');
+    } finally {
+      setIsResetLoading(false);
+    }
+  };
+
+  const handleConfirmPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError('');
+
+    const cleanCode = resetCode.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setResetError('Telegram bot yuborgan 6 xonali raqamli kodni kiriting.');
+      return;
+    }
+
+    const pwdCheck = validatePasswordStrength(resetPassword);
+    if (!pwdCheck.isValid) {
+      setResetError(pwdCheck.errors.join(' '));
+      return;
+    }
+
+    if (resetPassword !== resetConfirmPassword) {
+      setResetError('Yangi parol va tasdiqlash paroli bir-biriga mos kelmadi.');
+      return;
+    }
+
+    setIsResetLoading(true);
+    try {
+      const resp = await fetch('/api/telegram/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'confirm_reset',
+          phone: normalizePhone(resetPhone),
+          code: cleanCode,
+          newPassword: resetPassword,
+          challengeToken: resetChallengeToken,
+        }),
+      });
+      const data = await resp.json();
+
+      if (!resp.ok || !data?.ok) {
+        setResetError(data?.error || 'Parolni tiklashda xatolik yuz berdi.');
+        return;
+      }
+
+      if (data.updatedCredentials?.id) {
+        const existingUser = offlineStore.getById('users', data.updatedCredentials.id) || {};
+        offlineStore.saveItem('users', {
+          ...existingUser,
+          ...data.updatedCredentials,
+        });
+      }
+
+      onNotify('success', data.message || 'Parolingiz muvaffaqiyatli yangilandi!');
+      setLoginPhone(resetPhone);
+      setLoginPassword('');
+      setLoginError('');
+      setResetChallengeToken('');
+      setShowForgotPassword(false);
+      setActiveTab('login');
+    } catch {
+      setResetError('Server bilan bog‘lanishda xatolik yuz berdi.');
+    } finally {
+      setIsResetLoading(false);
+    }
+  };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -195,10 +397,11 @@ export const AuthView: React.FC<Props> = ({
           type="button"
           onClick={() => {
             setActiveTab('login');
+            setShowForgotPassword(false);
             setStepError('');
           }}
           className={`min-h-[44px] py-2.5 px-3 text-xs sm:text-sm font-semibold rounded-2xl flex items-center justify-center gap-2 transition-all ${
-            activeTab === 'login'
+            activeTab === 'login' && !showForgotPassword
               ? 'bg-white text-blue-900 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
           }`}
@@ -211,10 +414,11 @@ export const AuthView: React.FC<Props> = ({
           type="button"
           onClick={() => {
             setActiveTab('register');
+            setShowForgotPassword(false);
             setStepError('');
           }}
           className={`min-h-[44px] py-2.5 px-3 text-xs sm:text-sm font-semibold rounded-2xl flex items-center justify-center gap-2 transition-all ${
-            activeTab === 'register'
+            activeTab === 'register' && !showForgotPassword
               ? 'bg-white text-blue-900 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
           }`}
@@ -225,7 +429,277 @@ export const AuthView: React.FC<Props> = ({
       </div>
 
       <div className="p-4 sm:p-7">
-        {activeTab === 'login' ? (
+        {showForgotPassword ? (
+          /* TELEGRAM BOT PASSWORD RECOVERY (STRICTLY STUDENT & SUPERVISOR) */
+          <div className="space-y-4 animate-in fade-in">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowForgotPassword(false);
+                  setResetError('');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-blue-900 transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Kirishga qaytish</span>
+              </button>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-1 rounded-full">
+                <Send className="w-3 h-3" />
+                Telegram orqali tiklash
+              </span>
+            </div>
+
+            <div className="text-center">
+              <h2 className="text-lg font-bold text-slate-900">Parolni tiklash</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Faqat <span className="font-semibold text-slate-700">Talaba</span> va{' '}
+                <span className="font-semibold text-slate-700">Ilmiy rahbar</span> hisoblari uchun ishlaydi
+              </p>
+            </div>
+
+            {botStatus.checked && !botStatus.configured && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 space-y-1">
+                <p className="font-semibold">Telegram bot hali ulanmagan</p>
+                <p>
+                  Parolni Telegram orqali tiklash ishlashi uchun administrator tomonidan server sozlamalariga Telegram bot tokeni qo‘shilishi kerak.
+                </p>
+              </div>
+            )}
+
+            {resetError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-xs text-rose-800">
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="flex-1">{resetError}</div>
+              </div>
+            )}
+
+            {resetInfo && (
+              <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl flex items-start gap-2.5 text-xs text-sky-900">
+                <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                <div className="flex-1">{resetInfo}</div>
+              </div>
+            )}
+
+            {resetStep === 'phone' && (
+              <form onSubmit={handleRequestResetCode} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Ro‘yxatdan o‘tgan telefon raqamingiz *
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      required
+                      placeholder="+998 (90) 123-45-67"
+                      value={resetPhone}
+                      onChange={e => setResetPhone(formatUzbekPhone(e.target.value))}
+                      className="w-full pl-10 pr-4 min-h-[44px] py-2.5 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-mono transition-all"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>
+                    Xavfsizlik maqsadida tasdiqlash kodi faqat Telegram botga o‘zingizning tasdiqlangan telefon raqamingiz orqali yuboriladi. Administrator hisoblari uchun tiklash yopiq.
+                  </span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isResetLoading || (botStatus.checked && !botStatus.configured)}
+                  className="w-full min-h-[44px] py-2.5 px-4 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-sm font-semibold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{isResetLoading ? 'Tekshirilmoqda...' : 'Telegram orqali kod olish'}</span>
+                </button>
+              </form>
+            )}
+
+            {resetStep === 'bot_wait' && (
+              <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs text-slate-700">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">1-qadam: Telegram botga o‘ting</span>
+                    {resetRoleLabel && (
+                      <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 font-semibold text-[11px]">
+                        {resetRoleLabel}
+                      </span>
+                    )}
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-1.5 text-slate-600">
+                    <li>Pastdagi tugma orqali rasmiy botni oching va <b>Start</b> bosing.</li>
+                    <li>
+                      Bot chiqargan <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing (raqamingiz {resetPhone} bo‘lishi kerak).
+                    </li>
+                    <li>Bot sizga yuborgan <b>6 xonali kodni</b> nusxalab, keyingi bosqichga o‘ting.</li>
+                  </ol>
+                </div>
+
+                {botStatus.botUrl && (
+                  <a
+                    href={botStatus.botUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[44px] py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>
+                      Telegram botni ochish {botStatus.botUsername ? `(@${botStatus.botUsername})` : ''}
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetError('');
+                      setResetStep('confirm');
+                    }}
+                    className="flex-1 min-h-[44px] py-2.5 px-4 bg-blue-900 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold rounded-xl transition-all flex items-center justify-center gap-1.5"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>Botda kod oldim, kiritish</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResetStep('phone')}
+                    className="min-h-[44px] py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-all"
+                  >
+                    Raqamni o‘zgartirish
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {resetStep === 'confirm' && (
+              <form onSubmit={handleConfirmPasswordReset} className="space-y-3.5">
+                <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+                  <span>
+                    Hisob: <strong className="font-mono text-slate-900">{resetPhone}</strong>
+                    {resetRoleLabel ? ` (${resetRoleLabel})` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cooldownSec > 0 || isResetLoading}
+                    onClick={() => handleRequestResetCode()}
+                    className="inline-flex items-center gap-1 text-sky-700 hover:underline font-semibold disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{cooldownSec > 0 ? `${cooldownSec}s` : 'Qayta yuborish'}</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                    Telegram bot yuborgan 6 xonali kod *
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      placeholder="123456"
+                      value={resetCode}
+                      onChange={e => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="w-full pl-10 pr-4 min-h-[44px] py-2.5 text-base sm:text-sm tracking-[0.25em] font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                    Yangi parol (kamida 8 belgi, harf + raqam) *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      placeholder="Yangi parol kiriting"
+                      value={resetPassword}
+                      onChange={e => setResetPassword(e.target.value)}
+                      className="w-full pl-10 pr-11 min-h-[44px] py-2.5 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword(!showResetPassword)}
+                      className="w-10 h-10 flex items-center justify-center absolute right-1 top-1 text-slate-400 hover:text-slate-600 rounded-lg"
+                    >
+                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {resetPassword.length > 0 && (() => {
+                    const check = validatePasswordStrength(resetPassword);
+                    const colors = ['bg-rose-500', 'bg-amber-500', 'bg-yellow-500', 'bg-emerald-500'];
+                    const labels = ['Juda kuchsiz', 'Kuchsiz', 'O‘rtacha', 'Kuchli'];
+                    const idx = Math.max(0, Math.min(3, check.score - 1));
+                    return (
+                      <div className="mt-1.5 space-y-1">
+                        <div className="flex gap-1">
+                          {[0, 1, 2, 3].map(i => (
+                            <div
+                              key={i}
+                              className={`h-1 flex-1 rounded-full ${i < check.score ? colors[idx] : 'bg-slate-200'}`}
+                            />
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Daraja: <span className="font-semibold text-slate-700">{labels[idx]}</span>
+                        </p>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                    Yangi parolni tasdiqlang *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      placeholder="Parolni qayta kiriting"
+                      value={resetConfirmPassword}
+                      onChange={e => setResetConfirmPassword(e.target.value)}
+                      className="w-full pl-10 pr-4 min-h-[44px] py-2.5 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setResetStep('bot_wait')}
+                    className="min-h-[44px] py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-all"
+                  >
+                    Botga o‘tish
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isResetLoading}
+                    className="flex-1 min-h-[44px] py-2.5 px-4 bg-blue-900 hover:bg-blue-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{isResetLoading ? 'Saqlanmoqda...' : 'Parolni yangilash'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : activeTab === 'login' ? (
           /* LOGIN FORM */
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <div className="text-center mb-5">
@@ -290,8 +764,8 @@ export const AuthView: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Remember Me Option */}
-            <div className="flex items-center justify-between pt-0.5">
+            {/* Remember Me & Forgot Password */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <label className="flex items-center gap-2 cursor-pointer select-none text-xs text-slate-600 hover:text-slate-800">
                 <input
                   type="checkbox"
@@ -301,6 +775,14 @@ export const AuthView: React.FC<Props> = ({
                 />
                 <span>Meni eslab qolish (shaxsiy qurilmada)</span>
               </label>
+
+              <button
+                type="button"
+                onClick={openForgotPassword}
+                className="text-xs font-semibold text-blue-900 hover:text-blue-700 hover:underline whitespace-nowrap"
+              >
+                Parolni unutdim?
+              </button>
             </div>
 
             <div className="pt-2">

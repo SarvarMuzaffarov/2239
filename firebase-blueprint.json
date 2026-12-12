@@ -12,6 +12,8 @@
         "role": { "type": "string", "enum": ["superAdmin", "admin", "student", "supervisor"] },
         "fullName": { "type": "string" },
         "isActive": { "type": "boolean" },
+        "telegramChatId": { "type": "string" },
+        "telegramUsername": { "type": "string" },
         "createdAt": { "type": "string" }
       },
       "required": ["id", "phone", "role", "fullName", "isActive", "createdAt"]
@@ -329,6 +331,25 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "title", "status", "options", "totalVotes", "createdAt"]
+    },
+    "PasswordResetToken": {
+      "title": "PasswordResetToken",
+      "description": "Faqat talaba va ilmiy rahbarlar uchun Telegram bot orqali bir martalik SHA-256 parol tiklash kodlari",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "phone": { "type": "string" },
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["student", "supervisor"] },
+        "telegramChatId": { "type": "string" },
+        "otpHash": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "attempts": { "type": "number" },
+        "used": { "type": "boolean" },
+        "lastSentAt": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "phone", "userId", "role", "otpHash", "expiresAt", "attempts", "used", "createdAt"]
     }
   },
   "firestore": {
@@ -407,6 +428,10 @@
     "/polls/{pollId}": {
       "schema": "PollItem",
       "description": "Universitet so‘rovnomalari va ixcham ovoz berish yozuvlari"
+    },
+    "/passwordResets/{resetId}": {
+      "schema": "PasswordResetToken",
+      "description": "Telegram bot orqali parol tiklash tokenlari (faqat student va supervisor)"
     }
   }
 }

@@ -72,11 +72,12 @@ import {
   subscribeScholarships,
   subscribeScholarshipApplications,
   subscribePolls,
+  syncPublicFeedFromServer,
   enrollInClub,
   unenrollFromClub,
   type SubscriptionScope,
 } from './services/firestoreService';
-import { doc, getDoc, getDocs, collection, query, where, limit, onSnapshot } from 'firebase/firestore';
+import { doc, getDocs, collection, query, where, limit, onSnapshot } from 'firebase/firestore';
 import { db } from './lib/firebase';
 import { normalizePhone } from './lib/crypto';
 import { offlineStore } from './lib/offlineStore';
@@ -604,35 +605,18 @@ export default function App() {
     };
   }, [events, announcements, projects, olympiadTests]);
 
-  // Initial session & superAdmin check
+  // Initial session check (single-doc onSnapshot below handles fresh Firestore profile sync)
   useEffect(() => {
-    const initApp = async () => {
-      try {
-        const session = getCurrentUserSession();
-        if (session) {
-          setCurrentUser(session);
-          // Restore latest user profile data (e.g. photoURL, avatarUrl) directly from Firestore
-          try {
-            const userDoc = await getDoc(doc(db, 'users', session.id));
-            if (userDoc.exists()) {
-              const freshUser = { id: userDoc.id, ...userDoc.data() } as UserAccount;
-              if (freshUser.isActive) {
-                setCurrentUser(freshUser);
-                saveUserSession(freshUser);
-              }
-            }
-          } catch (freshErr) {
-            console.warn('Session Firestore refresh note:', freshErr);
-          }
-        }
-      } catch (err) {
-        console.warn('App initialization note (offline/connecting):', err);
-      } finally {
-        setIsAuthLoading(false);
+    try {
+      const session = getCurrentUserSession();
+      if (session) {
+        setCurrentUser(session);
       }
-    };
-
-    initApp();
+    } catch (err) {
+      console.warn('App initialization note (offline/connecting):', err);
+    } finally {
+      setIsAuthLoading(false);
+    }
   }, []);
 
   // Real-time listener for current user's own document (ensures permissions, photo, role, and status update instantly)
@@ -723,114 +707,206 @@ export default function App() {
     return initSyncOutboxAutoFlush();
   }, []);
 
-  // Resolve scoped studentId / supervisorId for targeted role-based Firestore queries
-  const [scopedEntityIds, setScopedEntityIds] = useState<{ studentId?: string; supervisorId?: string }>({});
+  // Mount-only Public Feed: 0ms offlineStore render + cached /api/public-feed hydration (0 Firestore reads per visitor)
+  useEffect(() => {
+    const unsubEventsLocal = offlineStore.subscribe('events', list => {
+      const active = list.filter(e => !e.isDeleted);
+      active.sort((a, b) => new Date(b.date || b.createdAt || 0).getTime() - new Date(a.date || a.createdAt || 0).getTime());
+      setEvents(active);
+    });
+    const unsubAnnLocal = offlineStore.subscribe('announcements', list => {
+      const active = list.filter(a => !a.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      setAnnouncements(active);
+    });
+    const unsubClubsLocal = offlineStore.subscribe('clubs', list => {
+      const active = list.filter(c => !c.isDeleted);
+      active.sort((a, b) => (a.orderNumber || 999) - (b.orderNumber || 999));
+      setClubs(active);
+    });
+    const unsubOlyLocal = offlineStore.subscribe('olympiadTests', list => {
+      const active = list.filter(o => !o.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      setOlympiadTests(active);
+    });
+    const unsubPollsLocal = offlineStore.subscribe('polls', list => {
+      const active = list.filter(p => !p.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      setPolls(active);
+    });
+    const unsubScholarshipsLocal = offlineStore.subscribe('scholarships', list => {
+      const active = list.filter(s => !s.isDeleted);
+      active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      setScholarships(active);
+    });
+
+    let fallbackUnsubs: Array<() => void> = [];
+    let cancelled = false;
+
+    const applyFeaturedAssignments = (assignments: any[]) => {
+      if (!Array.isArray(assignments) || assignments.length === 0) return;
+      const assignedMap = new Map(assignments.map(a => [a.studentId, a]));
+      setStudents(prev =>
+        prev.map(st => {
+          const assign = assignedMap.get(st.id);
+          if (assign) {
+            return {
+              ...st,
+              isTopStudent: true,
+              topStudentRank: assign.rank,
+              topStudentReason: assign.reason || st.topStudentReason,
+            };
+          } else if (st.isTopStudent) {
+            return {
+              ...st,
+              isTopStudent: false,
+              topStudentRank: 0,
+              topStudentReason: '',
+            };
+          }
+          return st;
+        })
+      );
+    };
+
+    syncPublicFeedFromServer().then(res => {
+      if (cancelled) return;
+      if (res.featuredStudents && res.featuredStudents.length > 0) {
+        applyFeaturedAssignments(res.featuredStudents);
+      }
+      // Fall back to cooldown-gated Firestore reads ONLY if the /api/public-feed endpoint itself failed (not on quota limit)
+      if (!res.ok && !res.quotaLimited) {
+        fallbackUnsubs = [
+          subscribeEvents(setEvents),
+          subscribeAnnouncements(setAnnouncements),
+          subscribeClubs(setClubs),
+          subscribeOlympiadTests(items => setOlympiadTests(items.filter(o => !o.isDeleted))),
+          subscribePolls(items => setPolls(items.filter(p => !p.isDeleted))),
+          subscribeScholarships(items => setScholarships(items.filter(s => !s.isDeleted))),
+          subscribeFeaturedStudents(applyFeaturedAssignments),
+        ];
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubEventsLocal();
+      unsubAnnLocal();
+      unsubClubsLocal();
+      unsubOlyLocal();
+      unsubPollsLocal();
+      unsubScholarshipsLocal();
+      for (const u of fallbackUnsubs) u();
+    };
+  }, []);
+
+  // Resolve scoped studentId / supervisorId BEFORE subscribing to prevent double-mount teardown
+  const [scopedEntityState, setScopedEntityState] = useState<{
+    forUserId?: string;
+    studentId?: string;
+    supervisorId?: string;
+    ready: boolean;
+  }>({ ready: true });
 
   useEffect(() => {
     if (!currentUser) {
-      setScopedEntityIds({});
+      setScopedEntityState({ ready: true });
       return;
     }
+
+    const userId = currentUser.id;
     const normPhone = normalizePhone(currentUser.phone);
+
     if (currentUser.role === 'student') {
       const localMatch = offlineStore.get('students').find(
         s => !s.isDeleted && (
-          s.id === currentUser.id ||
-          s.userId === currentUser.id ||
+          s.id === userId ||
+          s.userId === userId ||
           (s.phone && normPhone && normalizePhone(s.phone) === normPhone)
         )
       );
       if (localMatch?.id) {
-        setScopedEntityIds({ studentId: localMatch.id });
-      } else {
-        setScopedEntityIds({ studentId: undefined });
-        getDocs(query(collection(db, 'students'), where('userId', '==', currentUser.id), limit(1)))
-          .then(snap => {
-            if (!snap.empty) {
-              const found = { id: snap.docs[0].id, ...snap.docs[0].data() } as StudentProfile;
-              offlineStore.saveItem('students', found);
-              setScopedEntityIds({ studentId: found.id });
-            }
-          })
-          .catch(() => {});
+        setScopedEntityState({ forUserId: userId, studentId: localMatch.id, ready: true });
+        return;
       }
-    } else if (currentUser.role === 'supervisor') {
+
+      let cancelled = false;
+      setScopedEntityState({ forUserId: userId, ready: false });
+      getDocs(query(collection(db, 'students'), where('userId', '==', userId), limit(1)))
+        .then(snap => {
+          if (cancelled) return;
+          if (!snap.empty) {
+            const found = { id: snap.docs[0].id, ...snap.docs[0].data() } as StudentProfile;
+            offlineStore.saveItem('students', found);
+            setScopedEntityState({ forUserId: userId, studentId: found.id, ready: true });
+          } else {
+            setScopedEntityState({ forUserId: userId, ready: true });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setScopedEntityState({ forUserId: userId, ready: true });
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (currentUser.role === 'supervisor') {
       const localSup = offlineStore.get('supervisors').find(
         s => !s.isDeleted && (
-          s.id === currentUser.id ||
-          s.userId === currentUser.id ||
+          s.id === userId ||
+          s.userId === userId ||
           (s.phone && normPhone && normalizePhone(s.phone) === normPhone)
         )
       );
       if (localSup?.id) {
-        setScopedEntityIds({ supervisorId: localSup.id });
-      } else {
-        setScopedEntityIds({});
-        getDocs(query(collection(db, 'supervisors'), where('userId', '==', currentUser.id), limit(1)))
-          .then(snap => {
-            if (!snap.empty) {
-              const found = { id: snap.docs[0].id, ...snap.docs[0].data() } as SupervisorProfile;
-              offlineStore.saveItem('supervisors', found);
-              setScopedEntityIds({ supervisorId: found.id });
-            }
-          })
-          .catch(() => {});
+        setScopedEntityState({ forUserId: userId, supervisorId: localSup.id, ready: true });
+        return;
       }
-    } else {
-      setScopedEntityIds({});
+
+      let cancelled = false;
+      setScopedEntityState({ forUserId: userId, ready: false });
+      getDocs(query(collection(db, 'supervisors'), where('userId', '==', userId), limit(1)))
+        .then(snap => {
+          if (cancelled) return;
+          if (!snap.empty) {
+            const found = { id: snap.docs[0].id, ...snap.docs[0].data() } as SupervisorProfile;
+            offlineStore.saveItem('supervisors', found);
+            setScopedEntityState({ forUserId: userId, supervisorId: found.id, ready: true });
+          } else {
+            setScopedEntityState({ forUserId: userId, ready: true });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setScopedEntityState({ forUserId: userId, ready: true });
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
     }
+
+    setScopedEntityState({ forUserId: userId, ready: true });
   }, [currentUser?.id, currentUser?.role, currentUser?.phone]);
 
-  // Subscriptions to live real-time collections (role-scoped + delta-synced)
+  // Role-scoped delta-synced subscriptions (waits for scopedEntityState.ready to avoid double-mounts)
   useEffect(() => {
+    if (currentUser && (!scopedEntityState.ready || scopedEntityState.forUserId !== currentUser.id)) {
+      return;
+    }
+
     const scope: SubscriptionScope | undefined = currentUser
       ? {
           role: currentUser.role,
           userId: currentUser.id,
-          studentId: scopedEntityIds.studentId,
-          supervisorId: scopedEntityIds.supervisorId,
+          studentId: scopedEntityState.studentId,
+          supervisorId: scopedEntityState.supervisorId,
         }
       : undefined;
 
-    // 1. Lightweight / delta-synced public streams (featuredStudents = 1 doc, events/announcements/clubs = delta synced)
-    const unsubEvents = subscribeEvents(setEvents);
-    const unsubAnnouncements = subscribeAnnouncements(setAnnouncements);
-    const unsubClubs = subscribeClubs(setClubs, scope);
-    const unsubClubEnrollments = subscribeClubEnrollments(setClubEnrollments, scope);
-    const unsubOlympiadTests = subscribeOlympiadTests(items => {
-      setOlympiadTests(items.filter(o => !o.isDeleted));
-    });
-    const unsubPolls = subscribePolls(items => {
-      setPolls(items.filter(p => !p.isDeleted));
-    });
-    const unsubFeatured = subscribeFeaturedStudents(assignments => {
-      if (Array.isArray(assignments) && assignments.length > 0) {
-        const assignedMap = new Map(assignments.map(a => [a.studentId, a]));
-        setStudents(prev => {
-          return prev.map(st => {
-            const assign = assignedMap.get(st.id);
-            if (assign) {
-              return {
-                ...st,
-                isTopStudent: true,
-                topStudentRank: assign.rank,
-                topStudentReason: assign.reason || st.topStudentReason,
-              };
-            } else if (st.isTopStudent) {
-              return {
-                ...st,
-                isTopStudent: false,
-                topStudentRank: 0,
-                topStudentReason: '',
-              };
-            }
-            return st;
-          });
-        });
-      }
-    });
-
-    // 2. Role-scoped core collections
     let unsubStudents = () => {};
     let unsubSupervisors = () => {};
     let unsubProjects = () => {};
@@ -839,9 +915,11 @@ export default function App() {
     let unsubLanguageCertificates = () => {};
     let unsubUsers = () => {};
     let unsubLogs = () => {};
+    let unsubClubEnrollments = () => {};
     let unsubOlympiadAttempts = () => {};
     let unsubScholarships = () => {};
     let unsubScholarshipApps = () => {};
+    let unsubAdminClubs = () => {};
 
     if (currentUser) {
       unsubStudents = subscribeStudents(setSafeStudents, scope);
@@ -850,6 +928,7 @@ export default function App() {
       unsubAchievements = subscribeAchievements(setSafeAchievements, scope);
       unsubCertificates = subscribeCertificates(setSafeCertificates, scope);
       unsubLanguageCertificates = subscribeLanguageCertificates(setSafeLanguageCertificates, scope);
+      unsubClubEnrollments = subscribeClubEnrollments(setClubEnrollments, scope);
       unsubOlympiadAttempts = subscribeOlympiadAttempts(setOlympiadAttempts, scope);
       unsubScholarships = subscribeScholarships(items => {
         setScholarships(items.filter(s => !s.isDeleted));
@@ -863,6 +942,7 @@ export default function App() {
       }
 
       if (currentUser.role === 'admin' || currentUser.role === 'superAdmin') {
+        unsubAdminClubs = subscribeClubs(setClubs, scope);
         unsubUsers = subscribeUsers(setAllUsers);
         unsubLogs = subscribeAuditLogs(setAuditLogs);
       }
@@ -893,19 +973,10 @@ export default function App() {
         const active = list.filter(l => !l.isDeleted);
         if (active.length > 0) setSafeLanguageCertificates(active);
       });
+      unsubClubEnrollments = subscribeClubEnrollments(setClubEnrollments, undefined);
     }
 
     return () => {
-      unsubEvents();
-      unsubAnnouncements();
-      unsubClubs();
-      unsubClubEnrollments();
-      unsubOlympiadTests();
-      unsubPolls();
-      unsubOlympiadAttempts();
-      unsubScholarships();
-      unsubScholarshipApps();
-      unsubFeatured();
       unsubStudents();
       unsubSupervisors();
       unsubProjects();
@@ -914,8 +985,20 @@ export default function App() {
       unsubLanguageCertificates();
       unsubUsers();
       unsubLogs();
+      unsubClubEnrollments();
+      unsubOlympiadAttempts();
+      unsubScholarships();
+      unsubScholarshipApps();
+      unsubAdminClubs();
     };
-  }, [currentUser?.id, currentUser?.role, scopedEntityIds.studentId, scopedEntityIds.supervisorId]);
+  }, [
+    currentUser?.id,
+    currentUser?.role,
+    scopedEntityState.forUserId,
+    scopedEntityState.ready,
+    scopedEntityState.studentId,
+    scopedEntityState.supervisorId,
+  ]);
 
   const handleUpdateCurrentUser = (updatedUser: UserAccount) => {
     setCurrentUser(updatedUser);

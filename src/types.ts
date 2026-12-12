@@ -51,6 +51,8 @@ export interface UserAccount {
   deletedAt?: string;
   deletedBy?: string;
   lastLoginAt?: string;
+  telegramChatId?: string;
+  telegramUsername?: string;
   sessionStartedAt?: number;
   sessionLastActiveAt?: number;
   createdAt: string;

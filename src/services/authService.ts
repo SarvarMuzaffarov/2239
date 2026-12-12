@@ -526,11 +526,20 @@ export async function loginWithPhone(
     console.warn('Firestore login lookup note (falling back to local store):', firestoreErr);
   }
 
-  // Fallback to offline store
-  if (!user) {
-    const offlineUser = offlineStore.findUserByPhone(normalized);
-    if (offlineUser) {
-      user = { ...offlineUser };
+  // Fallback to offline store (and prefer fresher local credentials after recent password reset)
+  const offlineUser = offlineStore.findUserByPhone(normalized);
+  if (!user && offlineUser) {
+    user = { ...offlineUser };
+  } else if (user && offlineUser && offlineUser.id === user.id && offlineUser.updatedAt && user.updatedAt) {
+    const offMs = Date.parse(offlineUser.updatedAt);
+    const fsMs = Date.parse(user.updatedAt);
+    if (Number.isFinite(offMs) && Number.isFinite(fsMs) && offMs > fsMs) {
+      user = {
+        ...user,
+        salt: offlineUser.salt,
+        passwordHash: offlineUser.passwordHash,
+        updatedAt: offlineUser.updatedAt,
+      };
     }
   }
 
