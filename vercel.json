@@ -1,4 +1,12 @@
 {
+  "functions": {
+    "api/telegram/reset.ts": {
+      "includeFiles": "{firebase-applet-config.json,src/data/realFirestoreSnapshot.json}"
+    },
+    "api/public-feed.ts": {
+      "includeFiles": "{firebase-applet-config.json,src/data/realFirestoreSnapshot.json}"
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/).*)",

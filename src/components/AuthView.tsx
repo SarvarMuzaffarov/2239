@@ -96,10 +96,12 @@ export const AuthView: React.FC<Props> = ({
   const [cooldownSec, setCooldownSec] = useState(0);
   const [botStatus, setBotStatus] = useState<{
     checked: boolean;
+    checking: boolean;
     configured: boolean;
+    statusError: boolean;
     botUsername: string | null;
     botUrl: string | null;
-  }>({ checked: false, configured: false, botUsername: null, botUrl: null });
+  }>({ checked: false, checking: false, configured: false, statusError: false, botUsername: null, botUrl: null });
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -108,6 +110,41 @@ export const AuthView: React.FC<Props> = ({
     }, 1000);
     return () => clearInterval(timer);
   }, [cooldownSec]);
+
+  const checkTelegramBotStatus = async () => {
+    setBotStatus(prev => ({ ...prev, checking: true, statusError: false }));
+    try {
+      const resp = await fetch('/api/telegram/reset?action=status', { cache: 'no-store' });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('application/json')) {
+        setBotStatus(prev => ({
+          ...prev,
+          checked: true,
+          checking: false,
+          configured: true,
+          statusError: true,
+        }));
+        return;
+      }
+      const data = await resp.json();
+      setBotStatus({
+        checked: true,
+        checking: false,
+        configured: Boolean(data?.configured),
+        statusError: false,
+        botUsername: data?.botUsername || null,
+        botUrl: data?.botUrl || null,
+      });
+    } catch {
+      setBotStatus(prev => ({
+        ...prev,
+        checked: true,
+        checking: false,
+        configured: true,
+        statusError: true,
+      }));
+    }
+  };
 
   const openForgotPassword = async () => {
     const prefill = loginPhone.replace(/\D/g, '').length > 3 ? loginPhone : '+998 ';
@@ -122,18 +159,7 @@ export const AuthView: React.FC<Props> = ({
     setResetStep('phone');
     setShowForgotPassword(true);
 
-    try {
-      const resp = await fetch('/api/telegram/reset?action=status');
-      const data = await resp.json();
-      setBotStatus({
-        checked: true,
-        configured: Boolean(data?.configured),
-        botUsername: data?.botUsername || null,
-        botUrl: data?.botUrl || null,
-      });
-    } catch {
-      setBotStatus(prev => ({ ...prev, checked: true, configured: false }));
-    }
+    await checkTelegramBotStatus();
   };
 
   const handleRequestResetCode = async (e?: React.FormEvent) => {
@@ -172,7 +198,9 @@ export const AuthView: React.FC<Props> = ({
       if (data.botUsername || data.botUrl) {
         setBotStatus({
           checked: true,
+          checking: false,
           configured: true,
+          statusError: false,
           botUsername: data.botUsername || null,
           botUrl: data.botUrl || null,
         });
@@ -458,11 +486,22 @@ export const AuthView: React.FC<Props> = ({
               </p>
             </div>
 
-            {botStatus.checked && !botStatus.configured && (
-              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 space-y-1">
-                <p className="font-semibold">Telegram bot hali ulanmagan</p>
+            {botStatus.checked && !botStatus.configured && !botStatus.statusError && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-semibold">Telegram bot hali ulanmagan</p>
+                  <button
+                    type="button"
+                    onClick={checkTelegramBotStatus}
+                    disabled={botStatus.checking}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold transition-colors shrink-0 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${botStatus.checking ? 'animate-spin' : ''}`} />
+                    <span>Qayta tekshirish</span>
+                  </button>
+                </div>
                 <p>
-                  Parolni Telegram orqali tiklash ishlashi uchun administrator tomonidan server sozlamalariga Telegram bot tokeni qo‘shilishi kerak.
+                  Ushbu domen serverida Telegram bot tokeni (<span className="font-mono font-semibold">TELEGRAM_BOT_TOKEN</span>) kiritilmagan. Agar saytni Vercel yoki boshqa hostingga joylagan bo‘lsangiz, hostingning Environment Variables bo‘limiga bot tokenini qo‘shib qayta ishga tushiring.
                 </p>
               </div>
             )}
@@ -510,7 +549,7 @@ export const AuthView: React.FC<Props> = ({
 
                 <button
                   type="submit"
-                  disabled={isResetLoading || (botStatus.checked && !botStatus.configured)}
+                  disabled={isResetLoading || (botStatus.checked && !botStatus.configured && !botStatus.statusError)}
                   className="w-full min-h-[44px] py-2.5 px-4 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-sm font-semibold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2"
                 >
                   <Send className="w-4 h-4" />

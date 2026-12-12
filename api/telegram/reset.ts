@@ -88,7 +88,9 @@ function parseBody(req: any): Record<string, any> {
 }
 
 function getBotToken(): string {
-  return String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  return String(
+    process.env.TELEGRAM_BOT_TOKEN || process.env.BOT_TOKEN || process.env.TG_BOT_TOKEN || ''
+  ).trim();
 }
 
 function getWebhookSecret(): string {
@@ -604,13 +606,16 @@ async function getBotInfoCached(): Promise<{ username: string; firstName: string
   if (botInfoCache && Date.now() - botInfoCache.fetchedAt < 10 * 60 * 1000) {
     return { username: botInfoCache.username, firstName: botInfoCache.firstName };
   }
-  const resp = await callTelegramApi('getMe', {});
+  const resp = await callTelegramApi('getMe', {}, 4000);
   if (resp?.ok && resp.result?.username) {
     botInfoCache = {
       username: String(resp.result.username),
       firstName: String(resp.result.first_name || 'Portal Bot'),
       fetchedAt: Date.now(),
     };
+    return { username: botInfoCache.username, firstName: botInfoCache.firstName };
+  }
+  if (botInfoCache?.username) {
     return { username: botInfoCache.username, firstName: botInfoCache.firstName };
   }
   return null;
@@ -765,27 +770,9 @@ async function issueAndSendOtp(
     nc: nonce,
   });
 
-  // In serverless Vercel runtime, mirror OTP record best-effort without blocking or reading Firestore
-  if (process.env.VERCEL) {
-    const resetId = `tg_${digits}`;
-    fsSetDoc('passwordResets', resetId, {
-      id: resetId,
-      phone: normalizedPhone,
-      userId: String(user.id),
-      role: String(user.role),
-      telegramChatId: chatId,
-      otpHash,
-      expiresAt,
-      attempts: 0,
-      used: false,
-      lastSentAt: nowIso,
-      createdAt: memRecord.createdAtIso,
-    }).catch(() => {});
-  }
-
   const roleLabel = getRoleLabel(String(user.role));
   const safeName = escapeHtml(String(user.fullName || 'Foydalanuvchi'));
-  const tgResp = await sendTelegramMessage(
+  const sendMsgPromise = sendTelegramMessage(
     chatId,
     [
       `🔐 <b>Parolni tiklash tasdiqlash kodi</b>`,
@@ -801,6 +788,29 @@ async function issueAndSendOtp(
     ].join('\n'),
     true
   );
+
+  // On Vercel serverless, await passwordResets mirror in parallel with Telegram send so lambda doesn't freeze mid-write
+  let tgResp: any = null;
+  if (process.env.VERCEL) {
+    const resetId = `tg_${digits}`;
+    const mirrorPromise = fsSetDoc('passwordResets', resetId, {
+      id: resetId,
+      phone: normalizedPhone,
+      userId: String(user.id),
+      role: String(user.role),
+      telegramChatId: chatId,
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      used: false,
+      lastSentAt: nowIso,
+      createdAt: memRecord.createdAtIso,
+    }).catch(() => {});
+    const [, msgResult] = await Promise.all([mirrorPromise, sendMsgPromise]);
+    tgResp = msgResult;
+  } else {
+    tgResp = await sendMsgPromise;
+  }
 
   if (!tgResp?.ok) {
     otpMemoryStore.delete(digits);
@@ -900,12 +910,13 @@ export async function processTelegramUpdate(body: Record<string, any>): Promise<
     const digits = normalized.replace(/\D/g, '');
     telegramChatLinkCache.set(digits, { chatId, username });
 
-    // Best-effort non-blocking link of verified Telegram chat ID onto allowed student/supervisor user record
+    // Link verified Telegram chat ID onto allowed student/supervisor user record
+    let linkWritePromise: Promise<void> | null = null;
     if (String(user.telegramChatId || '') !== chatId || String(user.telegramUsername || '') !== username) {
       user.telegramChatId = chatId;
       user.telegramUsername = username;
       phoneLookupCache.set(normalized, { user, cachedAt: Date.now() });
-      fsSetDoc(
+      linkWritePromise = fsSetDoc(
         'users',
         String(user.id),
         {
@@ -917,7 +928,10 @@ export async function processTelegramUpdate(body: Record<string, any>): Promise<
       ).catch(() => {});
     }
 
-    const issued = await issueAndSendOtp(user, normalized, chatId);
+    const [issued] = await Promise.all([
+      issueAndSendOtp(user, normalized, chatId),
+      linkWritePromise || Promise.resolve(),
+    ]);
     if (!issued.ok && issued.cooldownSeconds) {
       await sendTelegramMessage(
         chatId,
@@ -1061,20 +1075,27 @@ export default async function handler(req: any, res: any) {
       return sendJson(res, 200, {
         ok: true,
         configured: false,
+        reason: 'missing_env_token',
         botUsername: null,
         botUrl: null,
         allowedRoles: ['student', 'supervisor'],
       });
     }
 
-    const botInfo = await getBotInfoCached();
-    await ensureWebhookRegistered(req, false);
+    const [botInfoResult] = await Promise.allSettled([
+      getBotInfoCached(),
+      ensureWebhookRegistered(req, false),
+    ]);
+    const botInfo = botInfoResult.status === 'fulfilled' ? botInfoResult.value : null;
+
+    const envBotUsername = String(process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '').trim();
+    const resolvedUsername = botInfo?.username || envBotUsername || null;
 
     return sendJson(res, 200, {
       ok: true,
-      configured: Boolean(botInfo?.username),
-      botUsername: botInfo?.username || null,
-      botUrl: botInfo?.username ? `https://t.me/${botInfo.username}` : null,
+      configured: true,
+      botUsername: resolvedUsername,
+      botUrl: resolvedUsername ? `https://t.me/${resolvedUsername}` : null,
       allowedRoles: ['student', 'supervisor'],
     });
   }
@@ -1449,48 +1470,62 @@ export default async function handler(req: any, res: any) {
         snapMap.set(normalized, { ...snapEntry, salt: newSalt, passwordHash: newHash, updatedAt: nowIso });
       }
 
-      // Non-blocking background cleanup / audit / Telegram confirmation
+      // Cleanup / audit / Telegram confirmation (await in parallel on Vercel so lambda doesn't freeze mid-flight)
+      const bgTasks: Promise<any>[] = [];
       if (fsResetDoc || process.env.VERCEL) {
-        fsSetDoc(
-          'passwordResets',
-          resetId,
-          {
-            used: true,
-            attempts: Number(fsResetDoc?.attempts || 0) + 1,
-          },
-          ['used', 'attempts']
-        ).catch(() => {});
+        bgTasks.push(
+          fsSetDoc(
+            'passwordResets',
+            resetId,
+            {
+              used: true,
+              attempts: Number(fsResetDoc?.attempts || 0) + 1,
+            },
+            ['used', 'attempts']
+          ).catch(() => {})
+        );
       }
 
-      fsDeleteDoc('loginAttempts', `phone_${digits}`).catch(() => {});
+      bgTasks.push(fsDeleteDoc('loginAttempts', `phone_${digits}`).catch(() => {}));
 
       const logId = `log_tg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-      fsSetDoc('auditLogs', logId, {
-        id: logId,
-        actorId: verifiedUserId,
-        actorName: verifiedFullName || normalized,
-        actorRole: verifiedRole,
-        action: 'Parol Telegram orqali tiklandi',
-        entityType: 'users',
-        entityId: verifiedUserId,
-        details: `${getRoleLabel(verifiedRole)} (${normalized}) parolini Telegram bot tasdiqlash kodi orqali yangiladi.`,
-        timestamp: nowIso,
-      }).catch(() => {});
+      bgTasks.push(
+        fsSetDoc('auditLogs', logId, {
+          id: logId,
+          actorId: verifiedUserId,
+          actorName: verifiedFullName || normalized,
+          actorRole: verifiedRole,
+          action: 'Parol Telegram orqali tiklandi',
+          entityType: 'users',
+          entityId: verifiedUserId,
+          details: `${getRoleLabel(verifiedRole)} (${normalized}) parolini Telegram bot tasdiqlash kodi orqali yangiladi.`,
+          timestamp: nowIso,
+        }).catch(() => {})
+      );
 
       const notifyChatId = String(verifiedChatId || telegramChatLinkCache.get(digits)?.chatId || '').trim();
       if (notifyChatId) {
-        sendTelegramMessage(
-          notifyChatId,
-          [
-            `✅ <b>Parolingiz muvaffaqiyatli yangilandi!</b>`,
-            ``,
-            `👤 Hisob: <b>${escapeHtml(verifiedFullName || normalized)}</b> (${getRoleLabel(verifiedRole)})`,
-            `🕒 Vaqt: ${nowIso.replace('T', ' ').slice(0, 19)} UTC`,
-            ``,
-            `Agar bu amalni siz bajarmagan bo‘lsangiz, darhol ma'muriyatga xabar bering.`,
-          ].join('\n'),
-          true
-        ).catch(() => {});
+        bgTasks.push(
+          sendTelegramMessage(
+            notifyChatId,
+            [
+              `✅ <b>Parolingiz muvaffaqiyatli yangilandi!</b>`,
+              ``,
+              `👤 Hisob: <b>${escapeHtml(verifiedFullName || normalized)}</b> (${getRoleLabel(verifiedRole)})`,
+              `🕒 Vaqt: ${nowIso.replace('T', ' ').slice(0, 19)} UTC`,
+              ``,
+              `Agar bu amalni siz bajarmagan bo‘lsangiz, darhol ma'muriyatga xabar bering.`,
+            ].join('\n'),
+            true
+          ).catch(() => {})
+        );
+      }
+
+      if (process.env.VERCEL && bgTasks.length > 0) {
+        await Promise.race([
+          Promise.allSettled(bgTasks),
+          new Promise(r => setTimeout(r, 2500)),
+        ]);
       }
 
       return sendJson(res, 200, {
