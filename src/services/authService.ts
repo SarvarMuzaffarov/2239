@@ -21,7 +21,7 @@ import {
   validatePasswordStrength,
   formatRemainingSeconds,
 } from '../lib/crypto';
-import { logAuditAction } from './firestoreService';
+import { logAuditAction, notifyCollectionMutated } from './firestoreService';
 import { isValidDirection, canonicalizeDirection } from '../constants/directions';
 import { offlineStore } from '../lib/offlineStore';
 import type { UserAccount, StudentProfile, SupervisorProfile, UserRole, AdminPermissions } from '../types';
@@ -793,23 +793,35 @@ export async function createSupervisorAccount(
   }
 
   const normalized = normalizePhone(data.phone);
+  if (!isValidUzbekPhone(normalized)) {
+    throw new Error(
+      "Telefon raqami formati noto‘g‘ri. To‘liq O‘zbekiston raqamini kiriting (masalan: +998 (90) 123-45-67)."
+    );
+  }
 
   let userId: string | undefined;
 
   const nowIso = new Date().toISOString();
   // If password provided, create login account
   if (data.password) {
-    const pwdCheck = validatePasswordStrength(data.password);
+    const cleanPassword = data.password.trim();
+    const pwdCheck = validatePasswordStrength(cleanPassword);
     if (!pwdCheck.isValid) {
       throw new Error("Ilmiy rahbar paroli xavfsizlik talablariga javob bermaydi: " + pwdCheck.errors.join(' '));
     }
+
+    const existingLocalUser = offlineStore.findUserByPhone(normalized);
+    if (existingLocalUser && !existingLocalUser.isDeleted) {
+      throw new Error(`Ushbu telefon raqam (${formatUzbekPhone(normalized)}) allaqachon ro'yxatdan o'tgan.`);
+    }
+
     const qPhone = query(collection(db, 'users'), where('phone', '==', normalized), limit(1));
     const snap = await getDocs(qPhone);
-    if (!snap.empty) {
+    if (!snap.empty && !(snap.docs[0].data() as UserAccount).isDeleted) {
       throw new Error("Bu telefon raqam allaqachon ro'yxatdan o'tgan.");
     }
     const salt = generateSalt();
-    const passwordHash = await hashPassword(data.password, salt);
+    const passwordHash = await hashPassword(cleanPassword, salt);
     const userRef = doc(collection(db, 'users'));
     userId = userRef.id;
     const userAccount: UserAccount = {
@@ -819,10 +831,15 @@ export async function createSupervisorAccount(
       salt,
       role: 'supervisor',
       fullName: data.fullName.trim(),
+      email: data.email.trim(),
+      position: data.position.trim(),
       isActive: true,
+      isDeleted: false,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    offlineStore.saveItem('users', userAccount);
+    notifyCollectionMutated('users');
     await setDoc(userRef, userAccount);
   }
 
@@ -836,10 +853,14 @@ export async function createSupervisorAccount(
     position: data.position.trim(),
     academicDegree: data.academicDegree.trim(),
     department: data.department.trim(),
+    isActive: true,
+    isDeleted: false,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
 
+  offlineStore.saveItem('supervisors', supervisor);
+  notifyCollectionMutated('supervisors');
   await setDoc(supRef, supervisor);
 
   await logAuditAction(

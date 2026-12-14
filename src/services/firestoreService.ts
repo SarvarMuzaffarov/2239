@@ -51,6 +51,8 @@ import {
   hashPassword,
   normalizePhone,
   isValidUzbekPhone,
+  formatUzbekPhone,
+  validatePasswordStrength,
 } from '../lib/crypto';
 import { isValidDirection, canonicalizeDirection, getDirectionFilterVariants } from '../constants/directions';
 import { matchesStudentSearch } from '../lib/searchUtils';
@@ -207,7 +209,7 @@ export function clearCollectionCooldown(collectionName: string): void {
   }
 }
 
-function notifyCollectionMutated(collectionName: string): void {
+export function notifyCollectionMutated(collectionName: string): void {
   clearCollectionCooldown(collectionName);
   if (typeof window !== 'undefined' && PUBLIC_FEED_COLLECTIONS.has(collectionName)) {
     lastPublicFeedFetchMs = 0;
@@ -662,12 +664,14 @@ export async function createSupervisorDoc(
 ): Promise<string> {
   const ref = doc(collection(db, 'supervisors'));
   const nowIso = new Date().toISOString();
-  const supervisor: SupervisorProfile = {
+  const supervisor: SupervisorProfile = removeUndefinedFields({
     ...data,
     id: ref.id,
+    isActive: data.isActive ?? true,
+    isDeleted: false,
     createdAt: nowIso,
     updatedAt: nowIso,
-  };
+  }) as SupervisorProfile;
 
   offlineStore.saveItem('supervisors', supervisor);
   await persistSetWithOutbox('supervisors', ref.id, supervisor, false, 6000);
@@ -2201,22 +2205,109 @@ export const createSupervisorProfile = async (
   data: Omit<SupervisorProfile, 'id' | 'createdAt'>,
   password: string,
   actorId: string,
-  actorName: string
+  actorName: string,
+  actorRole: UserRole = 'admin'
 ) => {
-  const ref = doc(collection(db, 'supervisors'));
-  const supervisor: SupervisorProfile = {
+  const cleanFullName = (data.fullName || '').trim();
+  if (!cleanFullName) {
+    throw new Error("Ilmiy rahbarning F.I.Sh. kiritilishi shart.");
+  }
+
+  const normalizedPhone = normalizePhone(data.phone || '');
+  if (!isValidUzbekPhone(normalizedPhone)) {
+    throw new Error(
+      "Telefon raqami formati noto‘g‘ri. To‘liq O‘zbekiston raqamini kiriting (masalan: +998 (90) 123-45-67)."
+    );
+  }
+
+  const cleanPassword = (password || '').trim();
+  if (!cleanPassword) {
+    throw new Error("Dastlabki parol kiritilishi shart.");
+  }
+  const pwdCheck = validatePasswordStrength(cleanPassword);
+  if (!pwdCheck.isValid) {
+    throw new Error(
+      "Ilmiy rahbar paroli xavfsizlik talablariga javob bermaydi: " + pwdCheck.errors.join(' ')
+    );
+  }
+
+  // Check duplicate phone in local store first (0 reads), then Firestore
+  const existingLocalUser = offlineStore.findUserByPhone(normalizedPhone);
+  if (existingLocalUser && !existingLocalUser.isDeleted) {
+    throw new Error(
+      `Ushbu telefon raqam (${formatUzbekPhone(normalizedPhone)}) bilan ro‘yxatdan o‘tgan foydalanuvchi allaqachon mavjud.`
+    );
+  }
+
+  try {
+    const qPhone = query(collection(db, 'users'), where('phone', '==', normalizedPhone), limit(1));
+    const snap = await withFirestoreTimeout(getDocs(qPhone), 8000);
+    if (!snap.empty) {
+      const existingDoc = snap.docs[0].data() as UserAccount;
+      if (!existingDoc.isDeleted) {
+        throw new Error(
+          `Ushbu telefon raqam (${formatUzbekPhone(normalizedPhone)}) allaqachon bazada mavjud.`
+        );
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('mavjud')) throw err;
+    if (!isQuotaOrOfflineError(err)) {
+      console.warn('Firestore duplicate phone check warning (supervisors):', err);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const salt = generateSalt();
+  const passwordHash = await hashPassword(cleanPassword, salt);
+
+  const userRef = doc(collection(db, 'users'));
+  const userAccount: UserAccount = removeUndefinedFields({
+    id: userRef.id,
+    phone: normalizedPhone,
+    passwordHash,
+    salt,
+    role: 'supervisor' as UserRole,
+    fullName: cleanFullName,
+    email: (data.email || '').trim(),
+    position: (data.position || '').trim(),
+    isActive: true,
+    isDeleted: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }) as UserAccount;
+
+  const supRef = doc(collection(db, 'supervisors'));
+  const supervisor: SupervisorProfile = removeUndefinedFields({
     ...data,
-    id: ref.id,
-    createdAt: new Date().toISOString(),
-  };
-  await setDoc(ref, supervisor);
+    id: supRef.id,
+    userId: userRef.id,
+    fullName: cleanFullName,
+    phone: normalizedPhone,
+    email: (data.email || '').trim(),
+    position: (data.position || '').trim(),
+    academicDegree: (data.academicDegree || '').trim(),
+    department: (data.department || '').trim(),
+    isActive: true,
+    isDeleted: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }) as SupervisorProfile;
+
+  // Save immediately to offlineStore so Admin/Public UI updates at 0ms
+  offlineStore.saveItem('users', userAccount);
+  offlineStore.saveItem('supervisors', supervisor);
+
+  // Persist to Firestore with outbox fallback + cooldown/public-feed cache bust
+  await persistSetWithOutbox('users', userRef.id, userAccount, false, 6000);
+  await persistSetWithOutbox('supervisors', supRef.id, supervisor, false, 6000);
 
   await logAuditAction(
-    { id: actorId, fullName: actorName, role: 'admin' },
+    { id: actorId, fullName: actorName, role: actorRole },
     "Ilmiy rahbar qo'shish",
     'supervisors',
-    ref.id,
-    `Yangi ilmiy rahbar qo'shildi: ${data.fullName}`
+    supRef.id,
+    `Yangi ilmiy rahbar va tizim hisobi qo'shildi: ${cleanFullName}`
   );
   return supervisor;
 };
@@ -2247,14 +2338,16 @@ export const deleteSupervisorProfile = async (
     };
   }
 
-  let resolvedUserId = '';
-  try {
-    const supSnap = await getDoc(doc(db, 'supervisors', id));
-    if (supSnap.exists()) {
-      resolvedUserId = supSnap.data()?.userId || '';
+  let resolvedUserId = offlineStore.getById('supervisors', id)?.userId || '';
+  if (!resolvedUserId) {
+    try {
+      const supSnap = await getDoc(doc(db, 'supervisors', id));
+      if (supSnap.exists()) {
+        resolvedUserId = supSnap.data()?.userId || '';
+      }
+    } catch (e) {
+      console.warn('Could not fetch supervisor doc for userId:', e);
     }
-  } catch (e) {
-    console.warn('Could not fetch supervisor doc for userId:', e);
   }
 
   return deleteSupervisorDoc(id, actor, resolvedUserId);

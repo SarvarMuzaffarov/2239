@@ -137,7 +137,7 @@ import {
 } from '../services/authService';
 import { downloadCertificatePdf, downloadBulkCertificatesPdf } from '../lib/certificateGenerator';
 import { generateLanguageCertificatePdfDataUrl, downloadLanguageCertificatePdf } from '../lib/languageCertificateGenerator';
-import { formatUzbekPhone } from '../lib/crypto';
+import { formatUzbekPhone, normalizePhone, isValidUzbekPhone } from '../lib/crypto';
 import { matchesStudentSearch } from '../lib/searchUtils';
 import { AutoLinkedText } from './AutoLinkedText';
 import type {
@@ -438,7 +438,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [supDegree, setSupDegree] = useState('PhD');
   const [supDept, setSupDept] = useState('Axborot texnologiyalari');
   const [supEmail, setSupEmail] = useState('');
-  const [supPassword, setSupPassword] = useState('123456');
+  const [supPassword, setSupPassword] = useState('Rahbar2026');
   const [isSupSubmitting, setIsSupSubmitting] = useState(false);
 
   // New Event modal
@@ -1253,26 +1253,50 @@ export const AdminDashboard: React.FC<Props> = ({
   // Action: Create Supervisor Profile + Account
   const handleCreateSupervisor = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanFullName = supFullName.trim();
+    const normalizedSupPhone = normalizePhone(supPhone);
+    const cleanSupPassword = supPassword.trim();
+
+    if (!cleanFullName) {
+      onNotify('error', "Ilmiy rahbarning F.I.Sh. kiritilishi shart.");
+      return;
+    }
+    if (!isValidUzbekPhone(normalizedSupPhone)) {
+      onNotify('error', "Iltimos, to‘liq O‘zbekiston telefon raqamini kiriting (masalan: +998 (90) 123-45-67).");
+      return;
+    }
+    if (!cleanSupPassword) {
+      onNotify('error', "Dastlabki parol kiritilishi shart.");
+      return;
+    }
+
     setIsSupSubmitting(true);
     try {
       await createSupervisorProfile(
         {
-          fullName: supFullName.trim(),
-          phone: supPhone.trim(),
+          fullName: cleanFullName,
+          phone: normalizedSupPhone,
           position: supPosition.trim(),
           academicDegree: supDegree.trim(),
           department: supDept.trim(),
           email: supEmail.trim(),
         },
-        supPassword.trim(),
+        cleanSupPassword,
         currentUser.id,
-        currentUser.fullName
+        currentUser.fullName,
+        currentUser.role
       );
+      setSupervisorSearch('');
+      setSupervisorDepartmentFilter('all');
+      setSupervisorDegreeFilter('all');
+      setSupervisorStudentsFilter('all');
+      setSupervisorCurrentPage(1);
       onNotify('success', "Yangi ilmiy rahbar va uning tizim hisobi muvaffaqiyatli yaratildi!");
       setIsSupervisorModalOpen(false);
       setSupFullName('');
       setSupPhone('+998 ');
       setSupEmail('');
+      setSupPassword('Rahbar2026');
     } catch (err: any) {
       onNotify('error', err.message || "Ilmiy rahbar qo'shishda xatolik.");
     } finally {
@@ -5460,11 +5484,14 @@ export const AdminDashboard: React.FC<Props> = ({
                   <input
                     type="text"
                     required
-                    placeholder="123456"
+                    placeholder="Rahbar2026"
                     value={supPassword}
                     onChange={e => setSupPassword(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
                   />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Kamida 8 ta belgi, harf va raqam bo‘lishi shart.
+                  </p>
                 </div>
               </div>
 
