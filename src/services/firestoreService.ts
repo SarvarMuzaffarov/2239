@@ -65,8 +65,8 @@ export interface SubscriptionScope {
   supervisorId?: string;
 }
 
-const DELTA_SYNC_PREFIX = 'iqtidor_delta_v1_';
-const COOLDOWN_SYNC_PREFIX = 'iqtidor_cool_v1_';
+const DELTA_SYNC_PREFIX = 'iqtidor_delta_v2_';
+const COOLDOWN_SYNC_PREFIX = 'iqtidor_cool_v2_';
 const DELTA_OVERLAP_MS = 5 * 60 * 1000; // 5 minute safety overlap
 const MAX_DELTA_AGE_MS = 14 * 24 * 60 * 60 * 1000; // Periodic full resync every 14 days
 const DEFAULT_SYNC_COOLDOWN_MS = 120 * 1000; // 2 minutes cooldown between collection reads
@@ -86,7 +86,59 @@ const PUBLIC_FEED_COLLECTIONS = new Set([
   'polls',
   'scholarships',
   'featuredStudents',
+  'students',
+  'supervisors',
+  'projects',
+  'achievements',
+  'certificates',
+  'languageCertificates',
 ]);
+
+let lastQuotaLimitedState = false;
+const quotaStatusListeners = new Set<(limited: boolean) => void>();
+
+function notifyQuotaState(limited: boolean): void {
+  if (lastQuotaLimitedState === limited) return;
+  lastQuotaLimitedState = limited;
+  for (const cb of quotaStatusListeners) {
+    try {
+      cb(limited);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeSyncQuotaStatus(cb: (limited: boolean) => void): () => void {
+  quotaStatusListeners.add(cb);
+  try {
+    cb(lastQuotaLimitedState);
+  } catch {
+    // ignore
+  }
+  return () => {
+    quotaStatusListeners.delete(cb);
+  };
+}
+
+export function clearAllSyncCooldowns(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    lastPublicFeedFetchMs = 0;
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(COOLDOWN_SYNC_PREFIX)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getDeltaLastSync(collectionName: string, scopeKey: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -228,6 +280,7 @@ function subscribeDeltaCooldown<T>(opts: {
         }
         if (!snapshot.metadata?.fromCache) {
           markCooldownSynced(opts.collectionName, opts.scopeKey, opts.markDelta !== false);
+          notifyQuotaState(false);
         }
       } catch (err) {
         handleSubscriptionError(opts.collectionName, err);
@@ -276,7 +329,7 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         return { ok: false, fallback: true };
       }
 
-      const hydratedCols: Array<Parameters<typeof offlineStore.syncFromFirestore>[0]> = [
+      const primaryCols: Array<Parameters<typeof offlineStore.syncFromFirestore>[0]> = [
         'events',
         'announcements',
         'clubs',
@@ -285,11 +338,20 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         'scholarships',
       ];
 
+      const catalogCols: Array<Parameters<typeof offlineStore.syncFromFirestore>[0]> = [
+        'students',
+        'supervisors',
+        'projects',
+        'achievements',
+        'certificates',
+        'languageCertificates',
+      ];
+
       const initializedSet = new Set<string>(
         Array.isArray(data.initializedCollections) ? data.initializedCollections : []
       );
 
-      for (const col of hydratedCols) {
+      for (const col of primaryCols) {
         const items = Array.isArray(data[col]) ? data[col] : [];
         if (items.length > 0) {
           offlineStore.syncFromFirestore(col, items);
@@ -299,9 +361,22 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         }
       }
 
+      for (const col of catalogCols) {
+        const items = Array.isArray(data[col]) ? data[col] : [];
+        if (initializedSet.has(col) && items.length > 0) {
+          offlineStore.syncFromFirestore(col, items);
+        }
+      }
+
       if (Array.isArray(data.featuredStudents) && (data.featuredStudents.length > 0 || data.featuredInitialized)) {
         offlineStore.applyFeaturedStudents(data.featuredStudents);
         markCooldownSynced('featuredStudents', 'all', false);
+      }
+
+      if (data.quotaLimited && data.fallback) {
+        notifyQuotaState(true);
+      } else if (!data.quotaLimited && initializedSet.size > 0) {
+        notifyQuotaState(false);
       }
 
       if (!data.fallback) {
@@ -439,6 +514,7 @@ export function isQuotaOrOfflineError(error: unknown): boolean {
 
 function handleSubscriptionError(context: string, error: unknown) {
   if (isQuotaOrOfflineError(error)) {
+    notifyQuotaState(true);
     console.warn(`[Firestore Real-time] ${context} kvota limiti yoki oflayn rejimda. Ma'lumotlar lokal xotiradan (offlineStore) ko‘rsatilmoqda.`);
   } else {
     console.warn(`[Firestore Real-time] ${context}:`, error);

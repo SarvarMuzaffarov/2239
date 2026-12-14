@@ -118,6 +118,7 @@ class OfflineStore {
   private data: StoreData;
   private listeners: Map<CollectionKey, Set<Listener>> = new Map();
   private isHydratedFromIdb = false;
+  private liveUpdatedCols = new Set<CollectionKey>();
 
   private permanentlyDeletedIds = new Set<string>();
 
@@ -241,9 +242,25 @@ class OfflineStore {
             idbSaveCollection('clubs', finalColItems).catch(() => {});
           }
 
-          this.data[col] = finalColItems as any;
+          if (this.liveUpdatedCols.has(col)) {
+            // Live server/Firestore data already arrived while awaiting IDB — merge without clobbering fresher docs
+            const liveList = (this.data[col] as any[]) || [];
+            const mergedMap = new Map<string, any>();
+            for (const item of finalColItems) {
+              if (item && item.id) mergedMap.set(item.id, item);
+            }
+            for (const liveItem of liveList) {
+              if (liveItem && liveItem.id) {
+                const prev = mergedMap.get(liveItem.id);
+                mergedMap.set(liveItem.id, prev ? { ...prev, ...liveItem } : liveItem);
+              }
+            }
+            this.data[col] = Array.from(mergedMap.values()) as any;
+          } else {
+            this.data[col] = finalColItems as any;
+          }
           this.notify(col);
-        } else {
+        } else if (!this.liveUpdatedCols.has(col)) {
           // If IDB is empty for this collection, seed it with the snapshot
           await idbSaveCollection(col, this.data[col] as any[]);
         }
@@ -309,6 +326,7 @@ class OfflineStore {
 
   public saveItem<K extends CollectionKey>(key: K, item: any) {
     if (!item || !item.id) return;
+    this.liveUpdatedCols.add(key);
     // If previously marked as permanently deleted, unmark it upon explicit save/restore
     if (this.permanentlyDeletedIds.has(item.id)) {
       this.permanentlyDeletedIds.delete(item.id);
@@ -388,6 +406,7 @@ class OfflineStore {
 
   public syncFromFirestore<K extends CollectionKey>(key: K, firestoreItems: any[]) {
     if (!firestoreItems || !Array.isArray(firestoreItems)) return;
+    this.liveUpdatedCols.add(key);
     const current = this.data[key] as any[];
     const map = new Map<string, any>();
 
