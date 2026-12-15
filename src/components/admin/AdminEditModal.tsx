@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, UserCheck, ShieldAlert, KeyRound, Sliders, AlertCircle, Check, CheckCircle2 } from 'lucide-react';
 import { createAdminUserWithPermissions, updateAdminProfile } from '../../services/authService';
 import { validatePasswordStrength } from '../../lib/crypto';
 import { AdminPermissionsModal } from './AdminPermissionsModal';
-import { getFullAdminPermissions } from '../../lib/permissions';
+import { getFullAdminPermissions, normalizeAdminPermissions } from '../../lib/permissions';
 import type { UserAccount, AdminPermissions } from '../../types';
 
 interface Props {
@@ -42,6 +42,26 @@ export const AdminEditModal: React.FC<Props> = ({
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setFullName(adminToEdit?.fullName || '');
+    setPhone(adminToEdit?.phone || '+998');
+    setEmail(adminToEdit?.email || '');
+    setLogin(adminToEdit?.login || '');
+    setPosition(adminToEdit?.position || 'Boshqaruvchi admin');
+    setRole(adminToEdit?.role === 'superAdmin' ? 'superAdmin' : 'admin');
+    setPassword('');
+    setIsActive(adminToEdit ? adminToEdit.isActive !== false : true);
+    setPermissions(
+      adminToEdit?.permissions
+        ? normalizeAdminPermissions(adminToEdit.permissions)
+        : getFullAdminPermissions()
+    );
+    setError('');
+    setSuccessMsg('');
+    setIsPermsModalOpen(false);
+  }, [isOpen, adminToEdit]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -64,6 +84,9 @@ export const AdminEditModal: React.FC<Props> = ({
 
     setLoading(true);
     try {
+      const normalizedPerms =
+        role === 'admin' ? normalizeAdminPermissions(permissions) : undefined;
+
       if (isEditing && adminToEdit) {
         await updateAdminProfile(
           adminToEdit.id,
@@ -75,7 +98,7 @@ export const AdminEditModal: React.FC<Props> = ({
             position,
             role,
             isActive,
-            permissions,
+            ...(normalizedPerms ? { permissions: normalizedPerms } : {}),
           },
           { id: actor.id, fullName: actor.fullName, role: actor.role }
         );
@@ -90,7 +113,7 @@ export const AdminEditModal: React.FC<Props> = ({
             position,
             role,
             password,
-            permissions,
+            ...(normalizedPerms ? { permissions: normalizedPerms } : {}),
           },
           { id: actor.id, fullName: actor.fullName, role: actor.role }
         );

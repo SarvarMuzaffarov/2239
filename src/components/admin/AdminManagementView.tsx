@@ -157,10 +157,11 @@ export const AdminManagementView: React.FC<Props> = ({ actor, admins, onRefresh 
         { id: actor.id, fullName: actor.fullName, role: actor.role }
       );
       setFeedback({ text: `Ruxsatlar yangilandi: ${adminForPerms.fullName}`, type: 'success' });
-      setAdminForPerms(prev => prev ? { ...prev, permissions: updatedPerms } : null);
+      setAdminForPerms(prev => (prev ? { ...prev, permissions: updatedPerms } : null));
       onRefresh();
     } catch (err: any) {
       setFeedback({ text: err.message || "Ruxsatlarni saqlashda xatolik yuz berdi.", type: 'error' });
+      throw err;
     }
   };
 

@@ -51,6 +51,12 @@ export const PERMISSION_RESOURCES: ResourceDefinition[] = [
     availableActions: ['view', 'create', 'edit', 'delete', 'export'],
   },
   {
+    id: 'language_certificates',
+    nameUz: 'Til sertifikatlari',
+    descriptionUz: 'IELTS, CEFR va boshqa til sertifikatlarini tekshirish hamda tasdiqlash',
+    availableActions: ['view', 'edit', 'delete', 'approve', 'export'],
+  },
+  {
     id: 'events',
     nameUz: 'Tadbirlar va anjumanlar',
     descriptionUz: 'Universitet tadbirlari va ishtirokchilar ro‘yxati',
@@ -59,7 +65,7 @@ export const PERMISSION_RESOURCES: ResourceDefinition[] = [
   {
     id: 'competitions',
     nameUz: 'Tanlovlar va musobaqalar',
-    descriptionUz: 'Grant va tanlov arizalarini ko‘rish hamda baholash',
+    descriptionUz: 'Grant va tanlov arizalarini ko‘rish hamda eksport qilish',
     availableActions: ['view', 'create', 'edit', 'delete', 'approve', 'export'],
   },
   {
@@ -87,6 +93,12 @@ export const PERMISSION_RESOURCES: ResourceDefinition[] = [
     availableActions: ['view', 'create', 'edit', 'delete'],
   },
   {
+    id: 'clubs',
+    nameUz: 'To‘garaklar va jadval',
+    descriptionUz: 'Ilmiy-ijodiy to‘garaklar va dars jadvalini boshqarish',
+    availableActions: ['view', 'create', 'edit', 'delete'],
+  },
+  {
     id: 'statistics',
     nameUz: 'Statistika va tahlil',
     descriptionUz: '18 ta ta’lim yo‘nalishi bo‘yicha chuqur ko‘rsatkichlar',
@@ -101,20 +113,14 @@ export const PERMISSION_RESOURCES: ResourceDefinition[] = [
   {
     id: 'portfolio',
     nameUz: 'Iqtidorli talaba portfoliosi',
-    descriptionUz: 'Talabaning jamlangan elektron portfoliosini ko‘rish',
+    descriptionUz: 'Talabaning jamlangan elektron portfoliosini ko‘rish va yuklab olish',
     availableActions: ['view', 'export'],
   },
   {
-    id: 'notifications',
-    nameUz: 'Tizimli bildirishnomalar',
-    descriptionUz: 'Ichki tizim bildirishnomalarini boshqarish',
-    availableActions: ['view', 'create', 'delete'],
-  },
-  {
     id: 'admins',
-    nameUz: 'Adminlarni boshqarish',
-    descriptionUz: 'Yangi admin qo‘shish, ruxsatlar berish va parolini yangilash (Super Admin)',
-    availableActions: ['view', 'create', 'edit', 'delete'],
+    nameUz: 'Adminlar ro‘yxati (Faqat ko‘rish)',
+    descriptionUz: 'Adminlar ro‘yxatini ko‘rish (yaratish/tahrirlash/o‘chirish faqat Super Admin huquqida)',
+    availableActions: ['view'],
   },
   {
     id: 'audit_logs',
@@ -125,13 +131,7 @@ export const PERMISSION_RESOURCES: ResourceDefinition[] = [
   {
     id: 'trash',
     nameUz: 'Chiqindilar qutisi (Trash)',
-    descriptionUz: 'Soft-delete qilingan yozuvlarni tiklash yoki butunlay tozalash',
-    availableActions: ['view', 'edit', 'delete'],
-  },
-  {
-    id: 'settings',
-    nameUz: 'Tizim sozlamalari',
-    descriptionUz: 'Universitet va platforma parametrlari',
+    descriptionUz: 'O‘chirilgan yozuvlarni ko‘rish va tiklash (butunlay o‘chirish faqat Super Adminda)',
     availableActions: ['view', 'edit'],
   },
 ];
@@ -146,6 +146,28 @@ export const ACTION_NAMES_UZ: Record<PermissionAction, string> = {
 };
 
 /**
+ * Normalizes an AdminPermissions map so every defined resource and action
+ * holds an explicit boolean (prevents stale keys or Firestore merge ambiguities).
+ */
+export function normalizeAdminPermissions(input?: AdminPermissions | null): AdminPermissions {
+  const source = input || {};
+  const normalized: AdminPermissions = {};
+  for (const res of PERMISSION_RESOURCES) {
+    const srcRes = source[res.id] || {};
+    const targetRes: { [action in PermissionAction]?: boolean } = {};
+    for (const act of res.availableActions) {
+      targetRes[act] = Boolean(srcRes[act]);
+    }
+    // If any modification/export action is true, ensure view is true
+    if (res.availableActions.includes('view') && Object.values(targetRes).some(Boolean)) {
+      targetRes.view = true;
+    }
+    normalized[res.id] = targetRes;
+  }
+  return normalized;
+}
+
+/**
  * Checks whether user has permission to perform action on resource.
  * Super Admin has unconditional full access to everything.
  */
@@ -154,14 +176,14 @@ export function hasPermission(
   resource: PermissionResource,
   action: PermissionAction = 'view'
 ): boolean {
-  if (!user || !user.isActive || user.isDeleted) return false;
+  if (!user || user.isActive === false || user.isDeleted) return false;
 
   // Super Admin has ALL permissions always
   if (user.role === 'superAdmin') return true;
 
   // Normal admin permissions check
   if (user.role === 'admin') {
-    // Admins management, Audit logs delete, and Trash permanent delete are strictly Super Admin only
+    // Admins management mutations, Audit logs mutations, and Trash permanent delete are strictly Super Admin only
     if (resource === 'admins' && (action === 'create' || action === 'delete' || action === 'edit')) {
       return false;
     }
@@ -172,15 +194,18 @@ export function hasPermission(
     // Check custom permissions if configured on the user
     if (user.permissions !== undefined && user.permissions !== null) {
       const resPerms = user.permissions[resource];
-      const hasDirect = !!resPerms?.[action];
-      if (hasDirect) return true;
 
-      // Allow admin to delete events & announcements if they manage them (have create, edit, or view)
-      if ((resource === 'events' || resource === 'announcements') && (action === 'delete' || action === 'create' || action === 'edit')) {
-        if (!resPerms || resPerms.view !== false) {
-          return true;
+      // Backward compatibility for legacy admin accounts created before language_certificates was added to matrix
+      if (resource === 'language_certificates' && resPerms === undefined) {
+        const certPerms = user.permissions['certificates'];
+        if (certPerms) {
+          if (action === 'approve') return Boolean(certPerms.edit || certPerms.create || certPerms.approve);
+          if (Boolean(certPerms[action])) return true;
         }
       }
+
+      const hasDirect = !!resPerms?.[action];
+      if (hasDirect) return true;
 
       // If checking export action, also allow if global 'excel' export is granted
       if (action === 'export' && !!user.permissions['excel']?.export) {
@@ -197,16 +222,22 @@ export function hasPermission(
       return false;
     }
 
-    // Default fallback permissions for admin accounts where permissions object was never configured:
+    // Default fallback permissions for legacy admin accounts where permissions object was never configured:
+    if (resource === 'admins' || resource === 'trash' || resource === 'audit_logs') {
+      return action === 'view';
+    }
     if (action === 'view') return true;
-    if (['events', 'announcements', 'olympiads', 'scholarships', 'polls'].includes(resource)) {
+    if (['events', 'announcements', 'olympiads', 'scholarships', 'polls', 'clubs'].includes(resource)) {
       if (['view', 'create', 'edit', 'delete', 'approve', 'export'].includes(action)) return true;
     }
-    if (['projects', 'startups', 'achievements', 'certificates'].includes(resource)) {
+    if (['projects', 'startups', 'achievements', 'certificates', 'language_certificates'].includes(resource)) {
       if (['create', 'edit', 'delete', 'approve', 'export'].includes(action)) return true;
     }
     if (['students', 'supervisors'].includes(resource)) {
       if (['create', 'edit', 'delete', 'export'].includes(action)) return true;
+    }
+    if (['excel', 'statistics', 'portfolio'].includes(resource)) {
+      return action === 'export';
     }
     return false;
   }
@@ -220,7 +251,6 @@ export function hasPermission(
 export function getFullAdminPermissions(): AdminPermissions {
   const perms: AdminPermissions = {};
   PERMISSION_RESOURCES.forEach(res => {
-    // Exclude admins and trash delete for regular admins
     perms[res.id] = {};
     res.availableActions.forEach(act => {
       if (res.id === 'admins' && (act === 'create' || act === 'delete' || act === 'edit')) {
@@ -241,7 +271,18 @@ export function getFullAdminPermissions(): AdminPermissions {
 export function getReadOnlyPermissions(): AdminPermissions {
   const perms: AdminPermissions = {};
   PERMISSION_RESOURCES.forEach(res => {
-    perms[res.id] = { view: true };
+    const entry: { [action in PermissionAction]?: boolean } = {};
+    res.availableActions.forEach(act => {
+      entry[act] = act === 'view';
+    });
+    perms[res.id] = entry;
   });
   return perms;
+}
+
+/**
+ * Empty (no access) permission preset with explicit false booleans
+ */
+export function getEmptyPermissions(): AdminPermissions {
+  return normalizeAdminPermissions({});
 }

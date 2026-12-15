@@ -79,6 +79,8 @@ export const ScholarshipsSection: React.FC<ScholarshipsSectionProps> = ({
   const canCreate = isAdmin && hasPermission(currentUser, 'scholarships', 'create');
   const canEdit = isAdmin && hasPermission(currentUser, 'scholarships', 'edit');
   const canDelete = isAdmin && hasPermission(currentUser, 'scholarships', 'delete');
+  const canApprove = isAdmin && hasPermission(currentUser, 'scholarships', 'approve');
+  const canExport = isAdmin && (hasPermission(currentUser, 'scholarships', 'export') || hasPermission(currentUser, 'excel', 'export'));
   const isStudent = currentUser.role === 'student';
 
   const studentId = studentProfile?.id || currentUser.id;
@@ -353,7 +355,7 @@ export const ScholarshipsSection: React.FC<ScholarshipsSectionProps> = ({
 
   const handleSaveReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewingApp || !isAdmin) return;
+    if (!reviewingApp || !canApprove) return;
     setIsReviewSaving(true);
     try {
       const scoreVal = reviewScore.trim() ? Number(reviewScore) : undefined;
@@ -428,7 +430,7 @@ export const ScholarshipsSection: React.FC<ScholarshipsSectionProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && viewMode === 'applications' && (
+          {canExport && viewMode === 'applications' && (
             <button
               type="button"
               disabled={isExporting || filteredApplications.length === 0}
@@ -727,7 +729,7 @@ export const ScholarshipsSection: React.FC<ScholarshipsSectionProps> = ({
                       </button>
                     )}
 
-                    {isAdmin && (
+                    {canApprove && (
                       <button
                         type="button"
                         onClick={() => {

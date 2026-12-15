@@ -29,6 +29,7 @@ import {
   formatDurationSecondsUz,
 } from '../../lib/excelExport';
 import { canonicalizeDirection } from '../../constants/directions';
+import { hasPermission } from '../../lib/permissions';
 import type {
   CertificateItem,
   OlympiadAttempt,
@@ -59,6 +60,9 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
   onCreateStage2,
 }) => {
   const isAdmin = currentUser.role === 'admin' || currentUser.role === 'superAdmin';
+  const canEdit = isAdmin && hasPermission(currentUser, 'olympiads', 'edit');
+  const canApprove = isAdmin && hasPermission(currentUser, 'olympiads', 'approve');
+  const canExport = !isAdmin || hasPermission(currentUser, 'olympiads', 'export') || hasPermission(currentUser, 'excel', 'export');
 
   const [attempts, setAttempts] = useState<OlympiadAttempt[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -140,7 +144,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
   if (!isOpen || !olympiad) return null;
 
   const handlePromoteToExistingStage2 = async () => {
-    if (!isAdmin || !targetStage2Id || matchedFinalists.length === 0) return;
+    if (!canApprove || !targetStage2Id || matchedFinalists.length === 0) return;
     setIsPromoting(true);
     try {
       const ids = matchedFinalists.map(m => m.studentId);
@@ -231,7 +235,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
   };
 
   const handleIssueCertificates = async () => {
-    if (!isAdmin) return;
+    if (!canApprove) return;
     const eligible = validRanked.filter(a => !a.certificateId);
     if (eligible.length === 0) {
       onNotify('info', 'Barcha munosib ishtirokchilarga sertifikat/diplom allaqachon berilgan.');
@@ -333,7 +337,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
   };
 
   const handleToggleAttemptStatus = async (attempt: OlympiadAttempt) => {
-    if (!isAdmin) return;
+    if (!canApprove) return;
     const nextStatus = attempt.status === 'Bekor qilingan' ? 'Yakunlangan' : 'Bekor qilingan';
     setUpdatingId(attempt.id);
     try {
@@ -429,7 +433,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
           )}
 
           {/* 2-Stage Finalist Selection Panel (Admin, Stage 1 Olympiads) */}
-          {isAdmin && !isLoading && validRanked.length > 0 && (olympiad.stage || 1) === 1 && (
+          {(canApprove || (canEdit && Boolean(onCreateStage2))) && !isLoading && validRanked.length > 0 && (olympiad.stage || 1) === 1 && (
             <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/40 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -461,7 +465,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
                     />
                   )}
 
-                  {stage2Targets.length > 0 && (
+                  {canApprove && stage2Targets.length > 0 && (
                     <div className="flex items-center gap-1.5">
                       <select
                         value={targetStage2Id}
@@ -485,7 +489,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
                     </div>
                   )}
 
-                  {onCreateStage2 && (
+                  {canEdit && onCreateStage2 && (
                     <button
                       type="button"
                       disabled={matchedFinalists.length === 0}
@@ -518,7 +522,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {isAdmin && (
+              {canApprove && (
                 <>
                   <label className="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
                     <input
@@ -546,15 +550,17 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
                 </>
               )}
 
-              <button
-                type="button"
-                disabled={isExporting || attempts.length === 0}
-                onClick={handleExportExcel}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {isExporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>Excel eksport</span>
-              </button>
+              {canExport && (
+                <button
+                  type="button"
+                  disabled={isExporting || attempts.length === 0}
+                  onClick={handleExportExcel}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isExporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  <span>Excel eksport</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -596,7 +602,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
                     <th className="py-2.5 px-3 text-right">Sarflangan vaqt</th>
                     <th className="py-2.5 px-3">Nazorat</th>
                     <th className="py-2.5 px-3">Hujjat</th>
-                    {isAdmin && <th className="py-2.5 px-3 text-right">Amal</th>}
+                    {canApprove && <th className="py-2.5 px-3 text-right">Amal</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -684,7 +690,7 @@ export const OlympiadLeaderboardModal: React.FC<OlympiadLeaderboardModalProps> =
                             )}
                           </div>
                         </td>
-                        {isAdmin && (
+                        {canApprove && (
                           <td className="py-2.5 px-3 text-right">
                             <button
                               type="button"

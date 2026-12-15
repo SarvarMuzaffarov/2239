@@ -253,12 +253,13 @@ export const AdminDashboard: React.FC<Props> = ({
   const canViewStartups = hasPermission(currentUser, 'startups', 'view');
   const canViewAchievements = hasPermission(currentUser, 'achievements', 'view');
   const canViewCertificates = hasPermission(currentUser, 'certificates', 'view');
-  const canViewLanguageCertificates = isSuperAdmin || hasPermission(currentUser, 'language_certificates', 'view') || hasPermission(currentUser, 'certificates', 'view');
+  const canViewLanguageCertificates = isSuperAdmin || hasPermission(currentUser, 'language_certificates', 'view');
   const canViewEvents = hasPermission(currentUser, 'events', 'view');
   const canViewOlympiads = isSuperAdmin || hasPermission(currentUser, 'olympiads', 'view');
   const canViewScholarships = isSuperAdmin || hasPermission(currentUser, 'scholarships', 'view');
   const canViewPolls = isSuperAdmin || hasPermission(currentUser, 'polls', 'view');
   const canViewAnnouncements = hasPermission(currentUser, 'announcements', 'view');
+  const canViewClubs = isSuperAdmin || hasPermission(currentUser, 'clubs', 'view');
   const canViewAdmins = isSuperAdmin || hasPermission(currentUser, 'admins', 'view');
   const canViewTrash = isSuperAdmin || hasPermission(currentUser, 'trash', 'view');
   const canViewAudit = isSuperAdmin || hasPermission(currentUser, 'audit_logs', 'view');
@@ -288,7 +289,7 @@ export const AdminDashboard: React.FC<Props> = ({
     { id: 'scholarships' as TabType, label: 'Stipendiya va Grantlar', icon: Award, count: scholarshipApplications.filter(a => !a.isDeleted && a.status === 'Kutilmoqda').length || scholarships.filter(s => !s.isDeleted).length, visible: canViewScholarships },
     { id: 'polls' as TabType, label: 'So‘rovnomalar', icon: Vote, count: polls.filter(p => !p.isDeleted && p.status === 'Faol').length, visible: canViewPolls },
     { id: 'announcements' as TabType, label: "E'lonlar", icon: Bell, count: announcements.filter(a => !a.isDeleted).length, visible: canViewAnnouncements },
-    { id: 'clubs' as TabType, label: "To‘garaklar", icon: BookOpen, count: clubs.length, visible: true },
+    { id: 'clubs' as TabType, label: "To‘garaklar", icon: BookOpen, count: clubs.length, visible: canViewClubs },
     { id: 'admins' as TabType, label: 'Adminlar va Huquqlar', icon: Shield, count: allUsers.filter(u => (u.role === 'admin' || u.role === 'superAdmin') && !u.isDeleted).length, visible: canViewAdmins },
     { id: 'trash' as TabType, label: 'Chiqindilar qutisi', icon: Archive, count: trashCount > 0 ? trashCount : null, visible: canViewTrash },
     { id: 'audit' as TabType, label: 'Audit Log', icon: FileText, count: auditLogs.length, visible: canViewAudit },
@@ -306,6 +307,7 @@ export const AdminDashboard: React.FC<Props> = ({
     canViewScholarships,
     canViewPolls,
     canViewAnnouncements,
+    canViewClubs,
     canViewAdmins,
     canViewTrash,
     canViewAudit,
@@ -1765,27 +1767,33 @@ export const AdminDashboard: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setIsCertIssueModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl transition-colors shadow-xs"
-          >
-            <Award className="w-4 h-4" />
-            <span>Sertifikat berish</span>
-          </button>
-          <button
-            onClick={() => setIsEventModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors border border-slate-200"
-          >
-            <Calendar className="w-4 h-4 text-blue-900" />
-            <span>Yangi tadbir</span>
-          </button>
-          <button
-            onClick={() => setIsAnnModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors border border-slate-200"
-          >
-            <Bell className="w-4 h-4 text-blue-900" />
-            <span>E'lon berish</span>
-          </button>
+          {hasPermission(currentUser, 'certificates', 'create') && (
+            <button
+              onClick={() => setIsCertIssueModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl transition-colors shadow-xs"
+            >
+              <Award className="w-4 h-4" />
+              <span>Sertifikat berish</span>
+            </button>
+          )}
+          {hasPermission(currentUser, 'events', 'create') && (
+            <button
+              onClick={() => setIsEventModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors border border-slate-200"
+            >
+              <Calendar className="w-4 h-4 text-blue-900" />
+              <span>Yangi tadbir</span>
+            </button>
+          )}
+          {hasPermission(currentUser, 'announcements', 'create') && (
+            <button
+              onClick={() => setIsAnnModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors border border-slate-200"
+            >
+              <Bell className="w-4 h-4 text-blue-900" />
+              <span>E'lon berish</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -2457,16 +2465,18 @@ export const AdminDashboard: React.FC<Props> = ({
                             <span>Profil</span>
                           </button>
 
-                          <button
-                            type="button"
-                            id={`download-student-portfolio-mobile-${st.id}`}
-                            onClick={() => setPortfolioModalStudent(st)}
-                            className="min-h-[40px] px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
-                            title="Talaba portfoliosini (PDF) yuklab olish"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Portfolio</span>
-                          </button>
+                          {(hasPermission(currentUser, 'portfolio', 'view') || hasPermission(currentUser, 'portfolio', 'export')) && (
+                            <button
+                              type="button"
+                              id={`download-student-portfolio-mobile-${st.id}`}
+                              onClick={() => setPortfolioModalStudent(st)}
+                              className="min-h-[40px] px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
+                              title="Talaba portfoliosini (PDF) yuklab olish"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Portfolio</span>
+                            </button>
+                          )}
 
                           {hasPermission(currentUser, 'students', 'edit') && (
                             <button
@@ -2628,15 +2638,17 @@ export const AdminDashboard: React.FC<Props> = ({
                                 >
                                   <ExternalLink className="w-4 h-4" />
                                 </button>
-                                <button
-                                  type="button"
-                                  id={`download-student-portfolio-desktop-${st.id}`}
-                                  onClick={() => setPortfolioModalStudent(st)}
-                                  className="p-1.5 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
-                                  title="Talaba portfoliosini (PDF) yuklab olish"
-                                >
-                                  <Download className="w-4 h-4" />
-                                </button>
+                                {(hasPermission(currentUser, 'portfolio', 'view') || hasPermission(currentUser, 'portfolio', 'export')) && (
+                                  <button
+                                    type="button"
+                                    id={`download-student-portfolio-desktop-${st.id}`}
+                                    onClick={() => setPortfolioModalStudent(st)}
+                                    className="p-1.5 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                                    title="Talaba portfoliosini (PDF) yuklab olish"
+                                  >
+                                    <Download className="w-4 h-4" />
+                                  </button>
+                                )}
                                 {hasPermission(currentUser, 'students', 'edit') && (
                                   <button
                                     type="button"
@@ -3829,7 +3841,7 @@ export const AdminDashboard: React.FC<Props> = ({
                   <span>Excelga yuklash</span>
                 </button>
               )}
-              {(hasPermission(currentUser, 'certificates', 'edit') || currentUser.role === 'admin' || currentUser.role === 'superAdmin') && (
+              {(isSuperAdmin || hasPermission(currentUser, 'certificates', 'edit')) && (
                 <button
                   type="button"
                   onClick={handleRepairCertificateNumbers}
@@ -4927,7 +4939,7 @@ export const AdminDashboard: React.FC<Props> = ({
                               <Pencil className="w-4 h-4" />
                             </button>
                           )}
-                          {(isSuperAdmin || currentUser?.role === 'admin' || hasPermission(currentUser, 'events', 'delete') || ev.createdBy === currentUser.fullName) && (
+                          {(isSuperAdmin || hasPermission(currentUser, 'events', 'delete')) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -5142,7 +5154,7 @@ export const AdminDashboard: React.FC<Props> = ({
                             <Pencil className="w-4 h-4" />
                           </button>
                         )}
-                        {(isSuperAdmin || currentUser?.role === 'admin' || hasPermission(currentUser, 'announcements', 'delete') || ann.createdBy === currentUser.fullName) && (
+                        {(isSuperAdmin || hasPermission(currentUser, 'announcements', 'delete')) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -5253,7 +5265,7 @@ export const AdminDashboard: React.FC<Props> = ({
       )}
 
       {/* TAB 10: AUDIT LOGS */}
-      {activeTab === 'audit' && (
+      {activeTab === 'audit' && canViewAudit && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -5390,22 +5402,39 @@ export const AdminDashboard: React.FC<Props> = ({
       )}
 
       {/* CLUBS TAB */}
-      {activeTab === 'clubs' && (
+      {activeTab === 'clubs' && canViewClubs && (
         <div className="space-y-6">
           <ClubsScheduleView
             clubs={clubs}
             enrollments={enrollments}
             currentUser={currentUser}
-            canManage={true}
-            onOpenAddClub={() => {
-              setEditingClub(null);
-              setIsClubModalOpen(true);
-            }}
-            onOpenEditClub={club => {
-              setEditingClub(club);
-              setIsClubModalOpen(true);
-            }}
-            onDeleteClub={handleDeleteClub}
+            canManage={
+              isSuperAdmin ||
+              hasPermission(currentUser, 'clubs', 'create') ||
+              hasPermission(currentUser, 'clubs', 'edit') ||
+              hasPermission(currentUser, 'clubs', 'delete')
+            }
+            onOpenAddClub={
+              isSuperAdmin || hasPermission(currentUser, 'clubs', 'create')
+                ? () => {
+                    setEditingClub(null);
+                    setIsClubModalOpen(true);
+                  }
+                : undefined
+            }
+            onOpenEditClub={
+              isSuperAdmin || hasPermission(currentUser, 'clubs', 'edit')
+                ? club => {
+                    setEditingClub(club);
+                    setIsClubModalOpen(true);
+                  }
+                : undefined
+            }
+            onDeleteClub={
+              isSuperAdmin || hasPermission(currentUser, 'clubs', 'delete')
+                ? handleDeleteClub
+                : undefined
+            }
           />
         </div>
       )}
@@ -5985,7 +6014,7 @@ export const AdminDashboard: React.FC<Props> = ({
               </div>
 
               <div className="pt-4 flex items-center justify-between gap-3 border-t border-slate-100">
-                {(isSuperAdmin || currentUser?.role === 'admin' || hasPermission(currentUser, 'events', 'delete') || editingEvent.createdBy === currentUser.fullName) ? (
+                {(isSuperAdmin || hasPermission(currentUser, 'events', 'delete')) ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -6092,7 +6121,7 @@ export const AdminDashboard: React.FC<Props> = ({
               </div>
 
               <div className="pt-4 flex items-center justify-between gap-3 border-t border-slate-100">
-                {(isSuperAdmin || currentUser?.role === 'admin' || hasPermission(currentUser, 'announcements', 'delete') || editingAnnouncement.createdBy === currentUser.fullName) ? (
+                {(isSuperAdmin || hasPermission(currentUser, 'announcements', 'delete')) ? (
                   <button
                     type="button"
                     onClick={() => {

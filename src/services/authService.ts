@@ -24,6 +24,7 @@ import {
 import { logAuditAction, notifyCollectionMutated } from './firestoreService';
 import { isValidDirection, canonicalizeDirection } from '../constants/directions';
 import { offlineStore } from '../lib/offlineStore';
+import { normalizeAdminPermissions, getFullAdminPermissions } from '../lib/permissions';
 import type { UserAccount, StudentProfile, SupervisorProfile, UserRole, AdminPermissions } from '../types';
 
 const SESSION_KEY = 'iqtidorli_talabalar_current_user_v1';
@@ -749,6 +750,7 @@ export async function createAdminAccount(
   const passwordHash = await hashPassword(data.password, salt);
 
   const userRef = doc(collection(db, 'users'));
+  const nowIso = new Date().toISOString();
   const newAdmin: UserAccount = {
     id: userRef.id,
     phone: normalized,
@@ -756,10 +758,15 @@ export async function createAdminAccount(
     salt,
     role: 'admin',
     fullName: data.fullName.trim(),
+    permissions: getFullAdminPermissions(),
     isActive: true,
-    createdAt: new Date().toISOString(),
+    isDeleted: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
+  offlineStore.saveItem('users', newAdmin);
+  notifyCollectionMutated('users');
   await setDoc(userRef, newAdmin);
 
   await logAuditAction(
@@ -944,6 +951,7 @@ export async function registerAdminUser(
   const salt = generateSalt();
   const passwordHash = await hashPassword(data.password, salt);
   const userRef = doc(collection(db, 'users'));
+  const nowIso = new Date().toISOString();
   const user: UserAccount = {
     id: userRef.id,
     fullName: data.fullName,
@@ -951,9 +959,14 @@ export async function registerAdminUser(
     passwordHash,
     salt,
     role: data.role || 'admin',
+    permissions: (data.role || 'admin') === 'admin' ? getFullAdminPermissions() : undefined,
     isActive: true,
-    createdAt: new Date().toISOString(),
+    isDeleted: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
+  offlineStore.saveItem('users', user);
+  notifyCollectionMutated('users');
   await setDoc(userRef, user);
 
   await logAuditAction(
@@ -973,19 +986,25 @@ export async function toggleUserBlockStatus(
   actorName: string
 ) {
   const existingUser = offlineStore.getById('users', userId);
+  const nowIso = new Date().toISOString();
   if (existingUser) {
     offlineStore.saveItem('users', {
       ...existingUser,
       isActive,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     });
   }
+  notifyCollectionMutated('users');
 
   try {
     const userRef = doc(db, 'users', userId);
-    await setDoc(userRef, { isActive, updatedAt: new Date().toISOString() }, { merge: true });
+    await updateDoc(userRef, { isActive, updatedAt: nowIso });
   } catch (err) {
-    console.warn('Firestore toggleUserBlockStatus note:', err);
+    try {
+      await setDoc(doc(db, 'users', userId), { isActive, updatedAt: nowIso }, { merge: true });
+    } catch (innerErr) {
+      console.warn('Firestore toggleUserBlockStatus note:', innerErr || err);
+    }
   }
 
   try {
@@ -1033,16 +1052,27 @@ export async function createAdminUserWithPermissions(
     throw new Error("Admin paroli xavfsizlik talablariga javob bermaydi: " + pwdCheck.errors.join(' '));
   }
 
-  // Check unique phone number
+  // Check unique phone number (local store first, then Firestore)
+  const existingLocal = offlineStore.findUserByPhone(normalized);
+  if (existingLocal && !existingLocal.isDeleted) {
+    throw new Error("Bu telefon raqam allaqachon boshqa foydalanuvchi tomonidan ro'yxatdan o'tgan.");
+  }
+
   const qPhone = query(collection(db, 'users'), where('phone', '==', normalized), limit(1));
   const snap = await getDocs(qPhone);
-  if (!snap.empty) {
+  if (!snap.empty && !(snap.docs[0].data() as UserAccount).isDeleted) {
     throw new Error("Bu telefon raqam allaqachon boshqa foydalanuvchi tomonidan ro'yxatdan o'tgan.");
   }
 
   const salt = generateSalt();
   const passwordHash = await hashPassword(data.password, salt);
   const userRef = doc(collection(db, 'users'));
+
+  const targetRole: 'admin' | 'superAdmin' = data.role === 'superAdmin' ? 'superAdmin' : 'admin';
+  const normalizedPermissions =
+    targetRole === 'admin'
+      ? normalizeAdminPermissions(data.permissions || getFullAdminPermissions())
+      : undefined;
 
   const nowIso = new Date().toISOString();
   const user: UserAccount = {
@@ -1055,13 +1085,16 @@ export async function createAdminUserWithPermissions(
     photoURL: data.photoURL || '',
     passwordHash,
     salt,
-    role: data.role || 'admin',
-    permissions: data.permissions,
+    role: targetRole,
+    ...(normalizedPermissions ? { permissions: normalizedPermissions } : {}),
     isActive: true,
+    isDeleted: false,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
 
+  offlineStore.saveItem('users', user);
+  notifyCollectionMutated('users');
   await setDoc(userRef, user);
 
   await logAuditAction(
@@ -1269,18 +1302,26 @@ export async function updateAdminProfile(
   if (data.position !== undefined) updates.position = data.position.trim();
   if (data.photoURL !== undefined) updates.photoURL = data.photoURL;
   if (data.avatarUrl !== undefined) updates.avatarUrl = data.avatarUrl;
-  if (data.permissions !== undefined) updates.permissions = data.permissions;
+  if (data.permissions !== undefined) {
+    updates.permissions = normalizeAdminPermissions(data.permissions);
+  }
   if (data.role !== undefined) updates.role = data.role;
   if (data.isActive !== undefined) updates.isActive = data.isActive;
 
   const existing = offlineStore.getById('users', adminId);
   offlineStore.saveItem('users', { ...(existing || {}), ...updates, id: adminId });
+  notifyCollectionMutated('users');
 
+  // Use updateDoc so nested maps like `permissions` are replaced completely instead of merged with stale keys
+  const userRef = doc(db, 'users', adminId);
   try {
-    const userRef = doc(db, 'users', adminId);
-    await setDoc(userRef, updates, { merge: true });
-  } catch (err) {
-    console.warn("Firestore updateAdminProfile note:", err);
+    await updateDoc(userRef, updates);
+  } catch (err: any) {
+    if (err?.code === 'not-found') {
+      await setDoc(userRef, updates, { merge: true });
+    } else {
+      throw err;
+    }
   }
 
   try {
