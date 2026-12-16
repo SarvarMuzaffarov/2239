@@ -786,6 +786,8 @@ export default function App() {
       }
       if (res.siteFooter) {
         setSiteFooter(res.siteFooter);
+      } else if (!res.siteFooterInitialized && res.ok) {
+        fallbackUnsubs.push(subscribeSiteFooterSettings(setSiteFooter));
       }
       // Fall back to cooldown-gated Firestore reads ONLY if the /api/public-feed endpoint itself failed (not on quota limit)
       if (!res.ok && !res.quotaLimited) {
@@ -935,6 +937,7 @@ export default function App() {
     let unsubScholarships = () => {};
     let unsubScholarshipApps = () => {};
     let unsubAdminClubs = () => {};
+    let unsubSiteFooter = () => {};
 
     if (currentUser) {
       unsubStudents = subscribeStudents(setSafeStudents, scope);
@@ -948,6 +951,7 @@ export default function App() {
       unsubScholarships = subscribeScholarships(items => {
         setScholarships(items.filter(s => !s.isDeleted));
       });
+      unsubSiteFooter = subscribeSiteFooterSettings(setSiteFooter);
       if (currentUser.role === 'student' || currentUser.role === 'admin' || currentUser.role === 'superAdmin') {
         unsubScholarshipApps = subscribeScholarshipApplications(items => {
           setScholarshipApplications(items.filter(a => !a.isDeleted));
@@ -1005,6 +1009,7 @@ export default function App() {
       unsubScholarships();
       unsubScholarshipApps();
       unsubAdminClubs();
+      unsubSiteFooter();
     };
   }, [
     currentUser?.id,

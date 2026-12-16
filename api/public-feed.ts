@@ -1,11 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 
-const FEED_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes RAM cache for primary feeds
-const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes RAM cache for public catalog stats
+const FEED_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes RAM cache for primary feeds
+const CATALOG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes RAM cache for public catalog stats
+const SITE_FOOTER_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes RAM cache for footer settings
 const QUOTA_CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
 const DELTA_OVERLAP_MS = 5 * 60 * 1000;
 const MIN_BUST_GAP_MS = 5000;
+const SNAPSHOT_BASELINE_ISO = '2026-09-28T00:00:00.000Z';
 
 const PUBLIC_COLLECTIONS = [
   'events',
@@ -47,17 +49,22 @@ let cachedFsConfig: FirestoreRuntimeConfig | null = null;
 let firestoreReadBlockedUntil = 0;
 let lastFeedFetchedAtMs = 0;
 let lastCatalogFetchedAtMs = 0;
+let lastSiteFooterFetchedAtMs = 0;
 let lastRefreshRequestedAtMs = 0;
 let lastBustAtMs = 0;
 let inFlightFetch: Promise<Record<string, any>> | null = null;
+let inFlightFooterFetch: Promise<Record<string, any>> | null = null;
+let snapshotLoaded = false;
 
 const collectionStores = new Map<AnyPublicCollection, Map<string, Record<string, any>>>();
 const initializedCollections = new Set<AnyPublicCollection>();
+const seededFromSnapshot = new Set<AnyPublicCollection>();
 const lastSyncIsoByCollection = new Map<string, string>();
 let featuredStudentsCache: any[] = [];
 let featuredInitialized = false;
 let siteFooterCache: Record<string, any> | null = null;
 let siteFooterInitialized = false;
+let snapshotSiteFooterFallback: Record<string, any> | null = null;
 
 function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any>): Record<string, any> {
   if (colName === 'students') {
@@ -84,6 +91,52 @@ function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any
     return rest;
   }
   return doc;
+}
+
+function ensureSnapshotSeeded() {
+  if (snapshotLoaded) return;
+  snapshotLoaded = true;
+
+  const candidates = [
+    path.resolve(process.cwd(), 'src/data/realFirestoreSnapshot.json'),
+    '/var/task/src/data/realFirestoreSnapshot.json',
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      if (!raw || typeof raw !== 'object') break;
+
+      if (raw.siteFooter && typeof raw.siteFooter === 'object') {
+        snapshotSiteFooterFallback = raw.siteFooter;
+      }
+
+      const allCols: AnyPublicCollection[] = [...PUBLIC_COLLECTIONS, ...PUBLIC_CATALOG_COLLECTIONS];
+      for (const col of allCols) {
+        const items = raw[col];
+        if (!Array.isArray(items) || items.length === 0) continue;
+
+        const map = new Map<string, Record<string, any>>();
+        for (const item of items) {
+          if (item && item.id) {
+            map.set(String(item.id), sanitizePublicDoc(col, item));
+          }
+        }
+        if (map.size > 0) {
+          collectionStores.set(col, map);
+          seededFromSnapshot.add(col);
+          // Seed catalog delta sync from snapshot baseline so cold starts don't scan 550+ static docs
+          if ((PUBLIC_CATALOG_COLLECTIONS as readonly string[]).includes(col)) {
+            lastSyncIsoByCollection.set(col, SNAPSHOT_BASELINE_ISO);
+          }
+        }
+      }
+      break;
+    } catch {
+      // ignore snapshot load error
+    }
+  }
 }
 
 function setCorsHeaders(res: any) {
@@ -272,7 +325,7 @@ async function fetchCollectionDelta(
           value: { stringValue: sinceIso },
         },
       },
-      limit: 300,
+      limit: 500,
     },
   };
 
@@ -295,7 +348,7 @@ async function fetchCollectionDelta(
     }
     const rows: any[] = await resp.json();
     const docs: Record<string, any>[] = [];
-      for (const row of rows) {
+    for (const row of rows) {
       if (row?.document?.fields) {
         const parts = String(row.document.name || '').split('/');
         const id = parts[parts.length - 1] || '';
@@ -367,6 +420,10 @@ function getCollectionArray(name: AnyPublicCollection): Record<string, any>[] {
 }
 
 function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, any> {
+  ensureSnapshotSeeded();
+  const effectiveFooter = siteFooterCache ?? snapshotSiteFooterFallback;
+  const effectiveFooterInitialized = siteFooterInitialized || Boolean(snapshotSiteFooterFallback);
+
   return {
     ok: true,
     events: getCollectionArray('events'),
@@ -382,10 +439,10 @@ function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, 
     certificates: getCollectionArray('certificates'),
     languageCertificates: getCollectionArray('languageCertificates'),
     featuredStudents: featuredStudentsCache,
-    siteFooter: siteFooterCache,
-    initializedCollections: Array.from(initializedCollections),
+    siteFooter: effectiveFooter,
+    initializedCollections: Array.from(new Set([...initializedCollections, ...seededFromSnapshot])),
     featuredInitialized,
-    siteFooterInitialized,
+    siteFooterInitialized: effectiveFooterInitialized,
     syncedAt: lastFeedFetchedAtMs ? new Date(lastFeedFetchedAtMs).toISOString() : new Date().toISOString(),
     ...extra,
   };
@@ -393,11 +450,11 @@ function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, 
 
 async function syncSingleCollection(colName: AnyPublicCollection): Promise<'ok' | 'quota' | 'error'> {
   try {
-    const isWarm = initializedCollections.has(colName);
+    const isWarmOrSeeded = initializedCollections.has(colName) || seededFromSnapshot.has(colName);
     const lastIso = lastSyncIsoByCollection.get(colName);
     let docs: Record<string, any>[];
 
-    if (isWarm && lastIso) {
+    if (isWarmOrSeeded && lastIso) {
       const overlapIso = new Date(Math.max(0, Date.parse(lastIso) - DELTA_OVERLAP_MS)).toISOString();
       docs = await fetchCollectionDelta(colName, overlapIso);
       let map = collectionStores.get(colName);
@@ -408,6 +465,7 @@ async function syncSingleCollection(colName: AnyPublicCollection): Promise<'ok' 
       for (const d of docs) {
         map.set(String(d.id), d);
       }
+      initializedCollections.add(colName);
     } else {
       docs = await fetchCollectionFull(colName);
       const map = new Map<string, Record<string, any>>();
@@ -428,18 +486,95 @@ async function syncSingleCollection(colName: AnyPublicCollection): Promise<'ok' 
   }
 }
 
+async function refreshFooterOnly(forceRefresh: boolean): Promise<Record<string, any>> {
+  ensureSnapshotSeeded();
+  const now = Date.now();
+  const fresh =
+    !forceRefresh &&
+    siteFooterInitialized &&
+    lastSiteFooterFetchedAtMs > 0 &&
+    now - lastSiteFooterFetchedAtMs < SITE_FOOTER_CACHE_TTL_MS;
+
+  if (fresh) {
+    return {
+      ok: true,
+      cached: true,
+      siteFooter: siteFooterCache,
+      siteFooterInitialized: true,
+      quotaLimited: false,
+    };
+  }
+
+  if (now < firestoreReadBlockedUntil) {
+    const fallbackFooter = siteFooterCache ?? snapshotSiteFooterFallback;
+    return {
+      ok: true,
+      cached: Boolean(siteFooterCache),
+      fallback: !siteFooterInitialized,
+      siteFooter: fallbackFooter,
+      siteFooterInitialized: siteFooterInitialized || Boolean(snapshotSiteFooterFallback),
+      quotaLimited: true,
+    };
+  }
+
+  if (inFlightFooterFetch) {
+    return inFlightFooterFetch;
+  }
+
+  inFlightFooterFetch = (async () => {
+    try {
+      const docData = await fetchSiteFooterDoc();
+      if (docData && typeof docData === 'object') {
+        siteFooterCache = Object.keys(docData).length > 0 ? docData : null;
+        siteFooterInitialized = true;
+        lastSiteFooterFetchedAtMs = Date.now();
+      }
+      return {
+        ok: true,
+        cached: false,
+        siteFooter: siteFooterCache,
+        siteFooterInitialized,
+        quotaLimited: false,
+      };
+    } catch (err: any) {
+      const quotaLimited = err instanceof QuotaExceededError;
+      const fallbackFooter = siteFooterCache ?? snapshotSiteFooterFallback;
+      return {
+        ok: true,
+        cached: Boolean(siteFooterCache),
+        fallback: !siteFooterInitialized,
+        siteFooter: fallbackFooter,
+        siteFooterInitialized: siteFooterInitialized || Boolean(snapshotSiteFooterFallback),
+        quotaLimited,
+      };
+    }
+  })();
+
+  try {
+    return await inFlightFooterFetch;
+  } finally {
+    inFlightFooterFetch = null;
+  }
+}
+
 async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<string, any>> {
+  ensureSnapshotSeeded();
   const now = Date.now();
   const feedFresh = !forceDeltaRefresh && lastFeedFetchedAtMs > 0 && now - lastFeedFetchedAtMs < FEED_CACHE_TTL_MS;
   const catalogFresh = !forceDeltaRefresh && lastCatalogFetchedAtMs > 0 && now - lastCatalogFetchedAtMs < CATALOG_CACHE_TTL_MS;
+  const footerFresh =
+    !forceDeltaRefresh &&
+    siteFooterInitialized &&
+    lastSiteFooterFetchedAtMs > 0 &&
+    now - lastSiteFooterFetchedAtMs < SITE_FOOTER_CACHE_TTL_MS;
 
-  if (feedFresh && catalogFresh) {
+  if (feedFresh && catalogFresh && footerFresh) {
     return buildSnapshotResponse({ cached: true });
   }
 
   if (now < firestoreReadBlockedUntil) {
     return buildSnapshotResponse({
-      cached: initializedCollections.size > 0,
+      cached: initializedCollections.size > 0 || seededFromSnapshot.size > 0,
       fallback: initializedCollections.size === 0,
       quotaLimited: true,
     });
@@ -452,21 +587,25 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
   inFlightFetch = (async () => {
     let hitQuota = false;
 
-    const primaryTasks = !feedFresh
-      ? PUBLIC_COLLECTIONS.map(async colName => {
+    // 1. Prioritize lightweight single-doc settings (siteFooter & featuredStudents) FIRST
+    // so heavy collection scans can never starve them if quota runs tight.
+    const siteFooterTask = !footerFresh
+      ? (async () => {
           if (hitQuota) return;
-          const res = await syncSingleCollection(colName);
-          if (res === 'quota') hitQuota = true;
-        })
-      : [];
-
-    const catalogTasks = !catalogFresh
-      ? PUBLIC_CATALOG_COLLECTIONS.map(async colName => {
-          if (hitQuota) return;
-          const res = await syncSingleCollection(colName);
-          if (res === 'quota') hitQuota = true;
-        })
-      : [];
+          try {
+            const docData = await fetchSiteFooterDoc();
+            if (docData && typeof docData === 'object') {
+              siteFooterCache = Object.keys(docData).length > 0 ? docData : null;
+              siteFooterInitialized = true;
+              lastSiteFooterFetchedAtMs = Date.now();
+            }
+          } catch (err: any) {
+            if (err instanceof QuotaExceededError) {
+              hitQuota = true;
+            }
+          }
+        })()
+      : Promise.resolve();
 
     const featuredTask = !feedFresh
       ? (async () => {
@@ -485,24 +624,25 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
         })()
       : Promise.resolve();
 
-    const siteFooterTask = !feedFresh
-      ? (async () => {
+    const primaryTasks = !feedFresh
+      ? PUBLIC_COLLECTIONS.map(async colName => {
           if (hitQuota) return;
-          try {
-            const docData = await fetchSiteFooterDoc();
-            if (docData && typeof docData === 'object') {
-              siteFooterCache = Object.keys(docData).length > 0 ? docData : null;
-              siteFooterInitialized = true;
-            }
-          } catch (err: any) {
-            if (err instanceof QuotaExceededError) {
-              hitQuota = true;
-            }
-          }
-        })()
-      : Promise.resolve();
+          const res = await syncSingleCollection(colName);
+          if (res === 'quota') hitQuota = true;
+        })
+      : [];
 
-    await Promise.all([...primaryTasks, ...catalogTasks, featuredTask, siteFooterTask]);
+    await Promise.all([siteFooterTask, featuredTask, ...primaryTasks]);
+
+    // 2. Sync catalog delta updates only if quota is healthy
+    if (!hitQuota && !catalogFresh) {
+      const catalogTasks = PUBLIC_CATALOG_COLLECTIONS.map(async colName => {
+        if (hitQuota) return;
+        const res = await syncSingleCollection(colName);
+        if (res === 'quota') hitQuota = true;
+      });
+      await Promise.all(catalogTasks);
+    }
 
     if (!hitQuota && (initializedCollections.size > 0 || featuredInitialized || siteFooterInitialized)) {
       if (!feedFresh) lastFeedFetchedAtMs = Date.now();
@@ -531,11 +671,31 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method === 'POST') {
+    let body: any = req?.body;
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        body = {};
+      }
+    }
+
+    if (body?.collection === 'siteFooter') {
+      lastSiteFooterFetchedAtMs = 0;
+      if (body?.siteFooter && typeof body.siteFooter === 'object') {
+        siteFooterCache = body.siteFooter;
+        siteFooterInitialized = true;
+        lastSiteFooterFetchedAtMs = Date.now();
+      }
+      return sendJson(res, 200, { ok: true, invalidated: 'siteFooter' });
+    }
+
     const now = Date.now();
     if (now - lastBustAtMs >= MIN_BUST_GAP_MS) {
       lastBustAtMs = now;
-      lastFeedFetchedAtMs = 0; // Keep initializedCollections so next GET uses lightweight delta queries!
+      lastFeedFetchedAtMs = 0;
       lastCatalogFetchedAtMs = 0;
+      lastSiteFooterFetchedAtMs = 0;
     }
     return sendJson(res, 200, { ok: true, invalidated: true });
   }
@@ -544,9 +704,9 @@ export default async function handler(req: any, res: any) {
     return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
   }
 
-  const refreshParam =
-    req?.query?.refresh === '1' ||
-    String(req?.url || '').includes('refresh=1');
+  const urlStr = String(req?.url || '');
+  const refreshParam = req?.query?.refresh === '1' || urlStr.includes('refresh=1');
+  const scopeFooter = req?.query?.scope === 'footer' || urlStr.includes('scope=footer');
 
   const now = Date.now();
   const allowManualRefresh = refreshParam && now - lastRefreshRequestedAtMs >= MIN_BUST_GAP_MS;
@@ -556,12 +716,16 @@ export default async function handler(req: any, res: any) {
 
   if (allowManualRefresh) {
     res.setHeader('Cache-Control', 'no-store');
+  } else if (scopeFooter) {
+    res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=600');
   } else {
-    res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=900');
   }
 
   try {
-    const data = await refreshPublicFeed(allowManualRefresh);
+    const data = scopeFooter
+      ? await refreshFooterOnly(allowManualRefresh)
+      : await refreshPublicFeed(allowManualRefresh);
     return sendJson(res, 200, data);
   } catch (err: any) {
     return sendJson(res, 200, buildSnapshotResponse({ fallback: true, error: err?.message || 'feed_error' }));

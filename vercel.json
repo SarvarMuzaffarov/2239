@@ -9,7 +9,7 @@
   },
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|robots\\.txt|sitemap\\.xml|googlea299e9744d495ac9\\.html).*)",
       "destination": "/index.html"
     }
   ]

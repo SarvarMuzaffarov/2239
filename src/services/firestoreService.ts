@@ -211,17 +211,19 @@ export function clearCollectionCooldown(collectionName: string): void {
   }
 }
 
-export function notifyCollectionMutated(collectionName: string): void {
+export function notifyCollectionMutated(collectionName: string, extraBody?: Record<string, any>): void {
   clearCollectionCooldown(collectionName);
   if (typeof window !== 'undefined' && PUBLIC_FEED_COLLECTIONS.has(collectionName)) {
-    lastPublicFeedFetchMs = 0;
+    if (collectionName !== 'siteFooter') {
+      lastPublicFeedFetchMs = 0;
+    }
     if (publicFeedBustTimer) clearTimeout(publicFeedBustTimer);
     publicFeedBustTimer = setTimeout(() => {
       publicFeedBustTimer = null;
       fetch('/api/public-feed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'bust' }),
+        body: JSON.stringify({ action: 'bust', collection: collectionName, ...(extraBody || {}) }),
       }).catch(() => {});
     }, 300);
   }
@@ -307,6 +309,7 @@ export interface PublicFeedSyncResult {
   fallback?: boolean;
   featuredStudents?: TopStudentAssignment[];
   siteFooter?: SiteFooterSettings | null;
+  siteFooterInitialized?: boolean;
 }
 
 /**
@@ -316,7 +319,7 @@ export interface PublicFeedSyncResult {
 export async function syncPublicFeedFromServer(forceRefresh = false): Promise<PublicFeedSyncResult> {
   const now = Date.now();
   if (!forceRefresh && lastPublicFeedFetchMs > 0 && now - lastPublicFeedFetchMs < PUBLIC_FEED_CLIENT_TTL_MS) {
-    return { ok: true };
+    return { ok: true, siteFooterInitialized: isWithinCooldown('siteFooter', 'all', CATALOG_SYNC_COOLDOWN_MS) };
   }
   if (inFlightPublicFeedPromise) {
     return inFlightPublicFeedPromise;
@@ -402,6 +405,7 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         fallback: Boolean(data.fallback),
         featuredStudents: Array.isArray(data.featuredStudents) ? data.featuredStudents : undefined,
         siteFooter: syncedFooter,
+        siteFooterInitialized: Boolean(data.siteFooterInitialized),
       };
     } catch {
       return { ok: false, fallback: true };
@@ -5070,6 +5074,70 @@ export function subscribeLocalSiteFooter(cb: (settings: SiteFooterSettings) => v
   };
 }
 
+export interface SiteFooterFetchResult {
+  settings: SiteFooterSettings | null;
+  synced: boolean;
+  quotaLimited?: boolean;
+  isEmpty?: boolean;
+}
+
+export async function fetchSiteFooterFromCloud(
+  forceRefresh = false
+): Promise<SiteFooterFetchResult> {
+  if (forceRefresh) {
+    clearCollectionCooldown('siteFooter');
+  }
+
+  // 1. Try ultra-lightweight edge-cached /api/public-feed?scope=footer (1 doc read max)
+  if (typeof window !== 'undefined') {
+    try {
+      const url = forceRefresh
+        ? '/api/public-feed?scope=footer&refresh=1'
+        : '/api/public-feed?scope=footer';
+      const resp = await fetch(url, { method: 'GET' });
+      if (resp.ok) {
+        const data: any = await resp.json();
+        if (data?.ok && data?.siteFooterInitialized) {
+          if (data.siteFooter && typeof data.siteFooter === 'object') {
+            const normalized = saveCachedSiteFooterSettings(
+              data.siteFooter as Partial<SiteFooterSettings>
+            );
+            markCooldownSynced('siteFooter', 'all', false);
+            return { settings: normalized, synced: true };
+          }
+          markCooldownSynced('siteFooter', 'all', false);
+          return { settings: DEFAULT_SITE_FOOTER_SETTINGS, synced: true, isEmpty: true };
+        }
+      }
+    } catch {
+      // Fall through to direct Firestore single-doc read
+    }
+  }
+
+  // 2. Direct Firestore single-doc read fallback
+  try {
+    const ref = doc(db, 'settings', 'siteFooter');
+    const snap = await withFirestoreTimeout(getDoc(ref), 8000);
+    if (snap.exists()) {
+      const normalized = saveCachedSiteFooterSettings(
+        snap.data() as Partial<SiteFooterSettings>
+      );
+      markCooldownSynced('siteFooter', 'all', false);
+      notifyQuotaState(false);
+      return { settings: normalized, synced: true };
+    }
+    markCooldownSynced('siteFooter', 'all', false);
+    return { settings: DEFAULT_SITE_FOOTER_SETTINGS, synced: true, isEmpty: true };
+  } catch (err) {
+    handleSubscriptionError('siteFooter', err);
+    return {
+      settings: null,
+      synced: false,
+      quotaLimited: isQuotaOrOfflineError(err),
+    };
+  }
+}
+
 export function subscribeSiteFooterSettings(
   onUpdate: (settings: SiteFooterSettings) => void
 ): Unsubscribe {
@@ -5083,15 +5151,10 @@ export function subscribeSiteFooterSettings(
   if (!inFlightCollectionSyncs.has(syncKey)) {
     const syncPromise = (async () => {
       try {
-        const ref = doc(db, 'settings', 'siteFooter');
-        const snap = await withFirestoreTimeout(getDoc(ref), 8000);
-        if (!cancelled && snap.exists()) {
-          const normalized = saveCachedSiteFooterSettings(snap.data() as Partial<SiteFooterSettings>);
-          onUpdate(normalized);
+        const res = await fetchSiteFooterFromCloud(false);
+        if (!cancelled && res.synced && res.settings && !res.isEmpty) {
+          onUpdate(res.settings);
         }
-        markCooldownSynced('siteFooter', 'all', false);
-      } catch (err) {
-        handleSubscriptionError('siteFooter', err);
       } finally {
         inFlightCollectionSyncs.delete(syncKey);
       }
@@ -5105,10 +5168,16 @@ export function subscribeSiteFooterSettings(
   };
 }
 
-export async function saveSiteFooterSettings(
+export interface SiteFooterSaveResult {
+  settings: SiteFooterSettings;
+  syncedToCloud: boolean;
+  queuedInOutbox?: boolean;
+}
+
+export async function saveSiteFooterSettingsDetailed(
   settings: Partial<SiteFooterSettings>,
   actor: { id: string; fullName: string; role: UserRole }
-): Promise<SiteFooterSettings> {
+): Promise<SiteFooterSaveResult> {
   if (actor.role !== 'superAdmin') {
     throw new Error('Sayt va muallif ma’lumotlarini faqat Super Admin o‘zgartira oladi.');
   }
@@ -5129,27 +5198,66 @@ export async function saveSiteFooterSettings(
     updatedById: actor.id,
   });
 
-  const ref = doc(db, 'settings', 'siteFooter');
-  await withFirestoreTimeout(
-    setDoc(ref, payload),
-    10000,
-    'Sayt sozlamalarini Firestore’ga saqlashda vaqt tugadi.'
-  );
-
+  // Always update local cache immediately so UI reflects the edit right away
   saveCachedSiteFooterSettings(normalized);
-  notifyCollectionMutated('siteFooter');
+
+  const ref = doc(db, 'settings', 'siteFooter');
+  let syncedToCloud = false;
+  let queuedInOutbox = false;
 
   try {
-    await logAuditAction(
-      actor,
-      'Sayt va muallif ma’lumotlarini yangilash',
-      'settings',
-      'siteFooter',
-      `Bosh sahifa pastki qismi va muallif ma’lumotlari yangilandi (${normalized.authorName || normalized.organizationName}).`
+    await withFirestoreTimeout(
+      setDoc(ref, payload),
+      10000,
+      'Sayt sozlamalarini Firestore’ga saqlashda vaqt tugadi.'
     );
+    syncedToCloud = true;
+    dequeueSyncOp('settings', 'siteFooter').catch(() => {});
+    notifyCollectionMutated('siteFooter', { siteFooter: normalized });
   } catch (err: any) {
-    console.warn('Could not log audit action for siteFooter:', err?.message || err);
+    const isTransient =
+      isQuotaOrOfflineError(err) ||
+      (err instanceof Error && err.message.includes('vaqt tugadi'));
+    if (isTransient) {
+      queuedInOutbox = true;
+      await enqueueSyncOp({
+        collectionName: 'settings',
+        docId: 'siteFooter',
+        op: 'set',
+        data: payload,
+        merge: false,
+      }).catch(() => {});
+      notifyCollectionMutated('siteFooter', { siteFooter: normalized });
+    } else {
+      throw err;
+    }
   }
 
-  return normalized;
+  if (syncedToCloud) {
+    try {
+      await logAuditAction(
+        actor,
+        'Sayt va muallif ma’lumotlarini yangilash',
+        'settings',
+        'siteFooter',
+        `Bosh sahifa pastki qismi va muallif ma’lumotlari yangilandi (${normalized.authorName || normalized.organizationName}).`
+      );
+    } catch (err: any) {
+      console.warn('Could not log audit action for siteFooter:', err?.message || err);
+    }
+  }
+
+  return {
+    settings: normalized,
+    syncedToCloud,
+    queuedInOutbox,
+  };
+}
+
+export async function saveSiteFooterSettings(
+  settings: Partial<SiteFooterSettings>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<SiteFooterSettings> {
+  const res = await saveSiteFooterSettingsDetailed(settings, actor);
+  return res.settings;
 }

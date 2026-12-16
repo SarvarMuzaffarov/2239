@@ -16,12 +16,14 @@ import {
   Building2,
   Eye,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 import type { SiteFooterSettings, UserAccount } from '../../types';
 import {
   DEFAULT_SITE_FOOTER_SETTINGS,
   normalizeSiteFooterSettings,
-  saveSiteFooterSettings,
+  saveSiteFooterSettingsDetailed,
+  fetchSiteFooterFromCloud,
 } from '../../services/firestoreService';
 import {
   uploadProfilePhotoToFirebaseStorage,
@@ -47,20 +49,67 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
     normalizeSiteFooterSettings(settings)
   );
   const [isSaving, setIsSaving] = useState(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [hasPendingSave, setHasPendingSave] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressInfo | null>(null);
-  const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setForm(normalizeSiteFooterSettings(settings));
   }, [settings]);
 
+  const handleSyncFromCloud = async (silent = false) => {
+    setIsSyncingCloud(true);
+    try {
+      const res = await fetchSiteFooterFromCloud(true);
+      if (res.synced && res.settings) {
+        if (!res.isEmpty) {
+          setForm(res.settings);
+          onSaved?.(res.settings);
+          setHasPendingSave(false);
+          if (!silent) {
+            setStatusMsg({
+              type: 'success',
+              text: 'Bulutdagi (Firestore) saqlangan muallif va sayt ma’lumotlari yuklandi.',
+            });
+          }
+        } else if (!silent) {
+          setStatusMsg({
+            type: 'info',
+            text: 'Bulutda hali saqlangan ma’lumot topilmadi. Quyidagi maydonlarni to‘ldirib saqlang.',
+          });
+        }
+      } else if (res.quotaLimited) {
+        setStatusMsg({
+          type: 'info',
+          text: 'Firestore kunlik bepul o‘qish limiti vaqtincha tugagan (429). Limit yangilangach boshqa brauzerlarda ham bulutdan avtomatik yuklanadi.',
+        });
+      } else if (!silent) {
+        setStatusMsg({
+          type: 'error',
+          text: 'Bulutdan ma’lumotlarni yuklab bo‘lmadi. Internet ulanishini tekshiring.',
+        });
+      }
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!settings?.updatedAt) {
+      handleSyncFromCloud(true).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const updateField = <K extends keyof SiteFooterSettings>(
     key: K,
     value: SiteFooterSettings[K]
   ) => {
     setForm(prev => ({ ...prev, [key]: value }));
+    setHasPendingSave(true);
     setStatusMsg(null);
   };
 
@@ -89,7 +138,12 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
         640
       );
       setForm(prev => ({ ...prev, authorPhotoUrl: photoUrl }));
-      onNotify('success', 'Muallif rasmi yuklandi! O‘zgarishni tasdiqlash uchun «Saqlash» tugmasini bosing.');
+      setHasPendingSave(true);
+      setStatusMsg({
+        type: 'info',
+        text: 'Rasm yuklandi! Barcha foydalanuvchilarga ko‘rinishi uchun «O‘zgarishlarni saqlash» tugmasini bosing.',
+      });
+      onNotify('success', 'Muallif rasmi yuklandi! Tasdiqlash uchun «O‘zgarishlarni saqlash» tugmasini bosing.');
     } catch (err: any) {
       const msg = err?.message || 'Rasmni yuklashda xatolik yuz berdi.';
       setStatusMsg({ type: 'error', text: msg });
@@ -110,18 +164,28 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
     setIsSaving(true);
     setStatusMsg(null);
     try {
-      const saved = await saveSiteFooterSettings(form, {
+      const result = await saveSiteFooterSettingsDetailed(form, {
         id: currentUser.id,
         fullName: currentUser.fullName,
         role: currentUser.role,
       });
-      setForm(saved);
-      onSaved?.(saved);
-      setStatusMsg({
-        type: 'success',
-        text: 'Sayt pastki qismi va muallif ma’lumotlari muvaffaqiyatli saqlandi!',
-      });
-      onNotify('success', 'Sayt va muallif ma’lumotlari saqlandi!');
+      setForm(result.settings);
+      onSaved?.(result.settings);
+      setHasPendingSave(false);
+
+      if (result.syncedToCloud) {
+        setStatusMsg({
+          type: 'success',
+          text: 'Sayt pastki qismi va muallif ma’lumotlari bulutga saqlandi! Endi barcha brauzerlarda ko‘rinadi.',
+        });
+        onNotify('success', 'Sayt va muallif ma’lumotlari bulutga saqlandi!');
+      } else {
+        setStatusMsg({
+          type: 'info',
+          text: 'Ma’lumotlar joriy brauzerga saqlandi va Firestore kvotasi/ulanishi tiklanishi bilan avtomatik bulutga yuboriladi.',
+        });
+        onNotify('info', 'Ma’lumotlar lokal saqlandi va bulutga yuborish navbatiga qo‘yildi.');
+      }
     } catch (err: any) {
       const msg = err?.message || 'Sozlamalarni saqlashda xatolik yuz berdi.';
       setStatusMsg({ type: 'error', text: msg });
@@ -136,6 +200,7 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
       ...DEFAULT_SITE_FOOTER_SETTINGS,
       authorPhotoUrl: prev.authorPhotoUrl,
     }));
+    setHasPendingSave(true);
     setStatusMsg(null);
   };
 
@@ -152,14 +217,26 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleResetDefaults}
-          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Standart matnlar</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => handleSyncFromCloud(false)}
+            disabled={isSyncingCloud}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-blue-50 text-blue-900 border border-blue-200 disabled:opacity-60 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+            <span>{isSyncingCloud ? 'Yuklanmoqda...' : 'Bulutdan yuklash'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetDefaults}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Standart matnlar</span>
+          </button>
+        </div>
       </div>
 
       {statusMsg && (
@@ -167,7 +244,9 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
           className={`p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2.5 ${
             statusMsg.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-700'
+              : statusMsg.type === 'info'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
           }`}
         >
           {statusMsg.type === 'success' ? (
@@ -477,7 +556,13 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
             className="inline-flex items-center gap-2 px-6 py-2.5 bg-blue-900 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
           >
             {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>{isSaving ? 'Saqlanmoqda...' : 'O‘zgarishlarni saqlash'}</span>
+            <span>
+              {isSaving
+                ? 'Saqlanmoqda...'
+                : hasPendingSave
+                  ? 'O‘zgarishlarni saqlash *'
+                  : 'O‘zgarishlarni saqlash'}
+            </span>
           </button>
         </div>
       </form>
