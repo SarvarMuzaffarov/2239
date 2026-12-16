@@ -786,7 +786,7 @@ export default function App() {
       }
       if (res.siteFooter) {
         setSiteFooter(res.siteFooter);
-      } else if (!res.siteFooterInitialized && res.ok) {
+      } else if (!res.siteFooterInitialized && res.ok && !res.quotaLimited) {
         fallbackUnsubs.push(subscribeSiteFooterSettings(setSiteFooter));
       }
       // Fall back to cooldown-gated Firestore reads ONLY if the /api/public-feed endpoint itself failed (not on quota limit)

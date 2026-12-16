@@ -144,18 +144,34 @@ export function clearAllSyncCooldowns(): void {
   }
 }
 
+const SNAPSHOT_SEEDED_COLLECTIONS = new Set([
+  'users',
+  'students',
+  'supervisors',
+  'projects',
+  'achievements',
+  'certificates',
+  'languageCertificates',
+  'events',
+  'announcements',
+  'auditLogs',
+]);
+const SNAPSHOT_BASELINE_OVERLAP_ISO = '2026-09-28T00:00:00.000Z';
+
 function getDeltaLastSync(collectionName: string, scopeKey: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(`${DELTA_SYNC_PREFIX}${collectionName}_${scopeKey}`);
-    if (!raw) return null;
+    if (!raw) {
+      return SNAPSHOT_SEEDED_COLLECTIONS.has(collectionName) ? SNAPSHOT_BASELINE_OVERLAP_ISO : null;
+    }
     const ms = Date.parse(raw);
     if (!Number.isFinite(ms) || Date.now() - ms > MAX_DELTA_AGE_MS) {
-      return null;
+      return SNAPSHOT_SEEDED_COLLECTIONS.has(collectionName) ? SNAPSHOT_BASELINE_OVERLAP_ISO : null;
     }
     return new Date(Math.max(0, ms - DELTA_OVERLAP_MS)).toISOString();
   } catch {
-    return null;
+    return SNAPSHOT_SEEDED_COLLECTIONS.has(collectionName) ? SNAPSHOT_BASELINE_OVERLAP_ISO : null;
   }
 }
 
@@ -4975,15 +4991,15 @@ export const DEFAULT_SITE_FOOTER_SETTINGS: SiteFooterSettings = {
   departmentName: 'Iqtidorli talabalarning ilmiy-tadqiqot faoliyatini tashkil etish bo‘limi',
   platformDescription:
     'Talabalarning ilmiy-innovatsion loyihalari, startap tashabbuslari, online olimpiadalari va elektron portfoliolarini birlashtiruvchi yagona raqamli platforma.',
-  authorName: '',
-  authorTitle: 'Platforma muallifi va ishlab chiquvchisi',
-  authorBio: '',
+  authorName: 'Muzaffarov Sarvar',
+  authorTitle: 'Iqtidorli talabalarning ilmiy tadqiqot faoliyatini tashkil etish bo‘limi boshlig‘i',
+  authorBio: 'TKTI Yangiyer filiali iqtidorli talabalari uchun\nraqamli ekotizim loyihasi muallifi.',
   authorPhotoUrl: '',
   showAuthorCard: true,
-  phone: '',
-  telegramUrl: '',
-  email: '',
-  websiteUrl: '',
+  phone: '+998996782239',
+  telegramUrl: 'https://t.me/Muzaffarov_Sarvar',
+  email: 'sarvarmuzaffaroov@gmail.com',
+  websiteUrl: 'https://ticty.uz',
   address: 'Sirdaryo viloyati, Yangiyer shahri',
   workHours: 'Dushanba – Shanba, 09:00 – 18:00',
   copyrightText: `© ${new Date().getFullYear()} TKTI Yangiyer filiali. Barcha huquqlar himoyalangan.`,
@@ -5007,18 +5023,39 @@ export function normalizeSiteFooterSettings(raw?: Partial<SiteFooterSettings> | 
       typeof src.platformDescription === 'string'
         ? src.platformDescription.trim()
         : DEFAULT_SITE_FOOTER_SETTINGS.platformDescription,
-    authorName: typeof src.authorName === 'string' ? src.authorName.trim() : '',
+    authorName:
+      typeof src.authorName === 'string'
+        ? src.authorName.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.authorName,
     authorTitle:
       typeof src.authorTitle === 'string'
         ? src.authorTitle.trim()
         : DEFAULT_SITE_FOOTER_SETTINGS.authorTitle,
-    authorBio: typeof src.authorBio === 'string' ? src.authorBio.trim() : '',
-    authorPhotoUrl: typeof src.authorPhotoUrl === 'string' ? src.authorPhotoUrl.trim() : '',
+    authorBio:
+      typeof src.authorBio === 'string'
+        ? src.authorBio.trim()
+        : (DEFAULT_SITE_FOOTER_SETTINGS.authorBio || ''),
+    authorPhotoUrl:
+      typeof src.authorPhotoUrl === 'string'
+        ? src.authorPhotoUrl.trim()
+        : (DEFAULT_SITE_FOOTER_SETTINGS.authorPhotoUrl || ''),
     showAuthorCard: src.showAuthorCard !== false,
-    phone: typeof src.phone === 'string' ? src.phone.trim() : '',
-    telegramUrl: typeof src.telegramUrl === 'string' ? src.telegramUrl.trim() : '',
-    email: typeof src.email === 'string' ? src.email.trim() : '',
-    websiteUrl: typeof src.websiteUrl === 'string' ? src.websiteUrl.trim() : '',
+    phone:
+      typeof src.phone === 'string'
+        ? src.phone.trim()
+        : (DEFAULT_SITE_FOOTER_SETTINGS.phone || ''),
+    telegramUrl:
+      typeof src.telegramUrl === 'string'
+        ? src.telegramUrl.trim()
+        : (DEFAULT_SITE_FOOTER_SETTINGS.telegramUrl || ''),
+    email:
+      typeof src.email === 'string'
+        ? src.email.trim()
+        : (DEFAULT_SITE_FOOTER_SETTINGS.email || ''),
+    websiteUrl:
+      typeof src.websiteUrl === 'string'
+        ? src.websiteUrl.trim()
+        : (DEFAULT_SITE_FOOTER_SETTINGS.websiteUrl || ''),
     address:
       typeof src.address === 'string'
         ? src.address.trim()
@@ -5107,6 +5144,10 @@ export async function fetchSiteFooterFromCloud(
           }
           markCooldownSynced('siteFooter', 'all', false);
           return { settings: DEFAULT_SITE_FOOTER_SETTINGS, synced: true, isEmpty: true };
+        }
+        if (data?.quotaLimited) {
+          notifyQuotaState(true);
+          return { settings: null, synced: false, quotaLimited: true };
         }
       }
     } catch {

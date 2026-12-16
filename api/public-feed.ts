@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 
-const FEED_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes RAM cache for primary feeds
-const CATALOG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes RAM cache for public catalog stats
-const SITE_FOOTER_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes RAM cache for footer settings
+const FEED_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes RAM cache for primary feeds
+const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes RAM cache for public catalog stats
+const SITE_FOOTER_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes RAM cache for footer settings
 const QUOTA_CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
 const DELTA_OVERLAP_MS = 5 * 60 * 1000;
 const MIN_BUST_GAP_MS = 5000;
@@ -64,7 +64,23 @@ let featuredStudentsCache: any[] = [];
 let featuredInitialized = false;
 let siteFooterCache: Record<string, any> | null = null;
 let siteFooterInitialized = false;
-let snapshotSiteFooterFallback: Record<string, any> | null = null;
+let snapshotSiteFooterFallback: Record<string, any> | null = {
+  id: 'siteFooter',
+  organizationName: 'Toshkent kimyo-texnologiya instituti Yangiyer filiali',
+  departmentName: 'Iqtidorli talabalarning ilmiy-tadqiqot faoliyatini tashkil etish bo‘limi',
+  platformDescription:
+    'Talabalarning ilmiy-innovatsion loyihalari, startap tashabbuslari, online olimpiadalari va elektron portfoliolarini birlashtiruvchi yagona raqamli platforma.',
+  authorName: 'Muzaffarov Sarvar',
+  authorTitle: 'Iqtidorli talabalarning ilmiy tadqiqot faoliyatini tashkil etish bo‘limi boshlig‘i',
+  authorBio: 'TKTI Yangiyer filiali iqtidorli talabalari uchun\nraqamli ekotizim loyihasi muallifi.',
+  showAuthorCard: true,
+  phone: '+998996782239',
+  telegramUrl: 'https://t.me/Muzaffarov_Sarvar',
+  email: 'sarvarmuzaffaroov@gmail.com',
+  websiteUrl: 'https://ticty.uz',
+  address: 'Sirdaryo viloyati, Yangiyer shahri',
+  workHours: 'Dushanba – Shanba, 09:00 – 18:00',
+};
 
 function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any>): Record<string, any> {
   if (colName === 'students') {
@@ -532,8 +548,8 @@ async function refreshFooterOnly(forceRefresh: boolean): Promise<Record<string, 
       return {
         ok: true,
         cached: false,
-        siteFooter: siteFooterCache,
-        siteFooterInitialized,
+        siteFooter: siteFooterCache ?? snapshotSiteFooterFallback,
+        siteFooterInitialized: siteFooterInitialized || Boolean(snapshotSiteFooterFallback),
         quotaLimited: false,
       };
     } catch (err: any) {
@@ -717,9 +733,9 @@ export default async function handler(req: any, res: any) {
   if (allowManualRefresh) {
     res.setHeader('Cache-Control', 'no-store');
   } else if (scopeFooter) {
-    res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=1800');
   } else {
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=900');
+    res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=900, stale-while-revalidate=3600');
   }
 
   try {

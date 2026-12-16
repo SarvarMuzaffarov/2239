@@ -6,8 +6,6 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   memoryLocalCache,
-  doc,
-  getDocFromServer,
 } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 import { getStorage } from 'firebase/storage';
@@ -58,28 +56,6 @@ export const db = (() => {
     }
   }
 })();
-
-const CONN_CHECK_KEY = 'iqtidor_conn_check_ts';
-const CONN_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
-
-// Validate connection to Firestore at most once every 12 hours to preserve daily quota
-async function testConnection() {
-  try {
-    if (typeof window !== 'undefined') {
-      const lastChecked = Number(localStorage.getItem(CONN_CHECK_KEY) || 0);
-      if (Number.isFinite(lastChecked) && lastChecked > 0 && Date.now() - lastChecked < CONN_CHECK_INTERVAL_MS) {
-        return;
-      }
-      localStorage.setItem(CONN_CHECK_KEY, String(Date.now()));
-    }
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore offline notice: client is operating in local cache mode.');
-    }
-  }
-}
-testConnection().catch(() => {});
 
 // Initialize Auth
 export const auth = getAuth(app);
