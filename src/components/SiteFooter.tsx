@@ -326,7 +326,7 @@ export const SiteFooter: React.FC<Props> = ({
         {/* BOTTOM COPYRIGHT BAR */}
         <div className="mt-8 pt-5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
           <p>{data.copyrightText}</p>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {isSuperAdmin && onOpenSettings && !showAuthor && !isPreview && (
               <button
                 type="button"
@@ -339,6 +339,18 @@ export const SiteFooter: React.FC<Props> = ({
             )}
             <span className="text-[11px] text-slate-400">
               Iqtidorli talabalar ilmiy-innovatsion platformasi
+            </span>
+            <span
+              aria-hidden="true"
+              className="text-slate-300 select-none"
+            >
+              ·
+            </span>
+            <span
+              title={`Oxirgi yangilanish: ${typeof __APP_BUILT_AT__ !== 'undefined' ? __APP_BUILT_AT__ : ''}`}
+              className="font-mono text-[11px] text-slate-400 tabular-nums select-all"
+            >
+              {typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v1.0'}
             </span>
           </div>
         </div>
