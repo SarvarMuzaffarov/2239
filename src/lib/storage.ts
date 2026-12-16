@@ -731,7 +731,8 @@ export function mapFirebaseStorageError(err: any): string {
 export async function uploadProfilePhotoToFirebaseStorage(
   userId: string,
   file: File,
-  onProgress?: (info: UploadProgressInfo) => void
+  onProgress?: (info: UploadProgressInfo) => void,
+  targetSize: number = 320
 ): Promise<string> {
   const validation = validateProfilePhotoFile(file);
   if (!validation.valid) {
@@ -745,7 +746,7 @@ export async function uploadProfilePhotoToFirebaseStorage(
   // 1. Client-side crop & compression to square avatar
   let compressed: { dataUrl: string; blob: Blob };
   try {
-    compressed = await compressProfileImage(file, 320, 0.82);
+    compressed = await compressProfileImage(file, targetSize, 0.85);
   } catch (compErr: any) {
     console.warn('Image compression fallback:', compErr);
     const fallbackDataUrl = await new Promise<string>((resolve) => {

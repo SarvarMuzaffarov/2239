@@ -56,6 +56,8 @@ const initializedCollections = new Set<AnyPublicCollection>();
 const lastSyncIsoByCollection = new Map<string, string>();
 let featuredStudentsCache: any[] = [];
 let featuredInitialized = false;
+let siteFooterCache: Record<string, any> | null = null;
+let siteFooterInitialized = false;
 
 function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any>): Record<string, any> {
   if (colName === 'students') {
@@ -333,6 +335,31 @@ async function fetchFeaturedStudentsDoc(): Promise<any[] | null> {
   }
 }
 
+async function fetchSiteFooterDoc(): Promise<Record<string, any> | null> {
+  if (Date.now() < firestoreReadBlockedUntil) {
+    throw new QuotaExceededError('Firestore read circuit breaker active');
+  }
+
+  const { baseUrl } = buildFsBaseUrl();
+  const url = appendQuery(`${baseUrl}/settings/siteFooter`, []);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await fetch(url, { method: 'GET', signal: controller.signal });
+    clearTimeout(timeout);
+    if (resp.status === 404) return {};
+    if (resp.status === 429) {
+      firestoreReadBlockedUntil = Date.now() + QUOTA_CIRCUIT_BREAKER_MS;
+      throw new QuotaExceededError('Firestore daily quota exceeded');
+    }
+    if (!resp.ok) return null;
+    const json: any = await resp.json();
+    return decodeFsFields(json.fields || {});
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function getCollectionArray(name: AnyPublicCollection): Record<string, any>[] {
   const map = collectionStores.get(name);
   if (!map) return [];
@@ -355,8 +382,10 @@ function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, 
     certificates: getCollectionArray('certificates'),
     languageCertificates: getCollectionArray('languageCertificates'),
     featuredStudents: featuredStudentsCache,
+    siteFooter: siteFooterCache,
     initializedCollections: Array.from(initializedCollections),
     featuredInitialized,
+    siteFooterInitialized,
     syncedAt: lastFeedFetchedAtMs ? new Date(lastFeedFetchedAtMs).toISOString() : new Date().toISOString(),
     ...extra,
   };
@@ -456,9 +485,26 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
         })()
       : Promise.resolve();
 
-    await Promise.all([...primaryTasks, ...catalogTasks, featuredTask]);
+    const siteFooterTask = !feedFresh
+      ? (async () => {
+          if (hitQuota) return;
+          try {
+            const docData = await fetchSiteFooterDoc();
+            if (docData && typeof docData === 'object') {
+              siteFooterCache = Object.keys(docData).length > 0 ? docData : null;
+              siteFooterInitialized = true;
+            }
+          } catch (err: any) {
+            if (err instanceof QuotaExceededError) {
+              hitQuota = true;
+            }
+          }
+        })()
+      : Promise.resolve();
 
-    if (!hitQuota && (initializedCollections.size > 0 || featuredInitialized)) {
+    await Promise.all([...primaryTasks, ...catalogTasks, featuredTask, siteFooterTask]);
+
+    if (!hitQuota && (initializedCollections.size > 0 || featuredInitialized || siteFooterInitialized)) {
       if (!feedFresh) lastFeedFetchedAtMs = Date.now();
       if (!catalogFresh) lastCatalogFetchedAtMs = Date.now();
     }

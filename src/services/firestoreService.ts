@@ -44,6 +44,7 @@ import type {
   ScholarshipProgram,
   ScholarshipApplication,
   PollItem,
+  SiteFooterSettings,
 } from '../types';
 import { INITIAL_CLUBS_DATA } from '../data/initialClubsData';
 import {
@@ -88,6 +89,7 @@ const PUBLIC_FEED_COLLECTIONS = new Set([
   'polls',
   'scholarships',
   'featuredStudents',
+  'siteFooter',
   'students',
   'supervisors',
   'projects',
@@ -304,6 +306,7 @@ export interface PublicFeedSyncResult {
   quotaLimited?: boolean;
   fallback?: boolean;
   featuredStudents?: TopStudentAssignment[];
+  siteFooter?: SiteFooterSettings | null;
 }
 
 /**
@@ -375,6 +378,14 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         markCooldownSynced('featuredStudents', 'all', false);
       }
 
+      let syncedFooter: SiteFooterSettings | undefined;
+      if (data.siteFooterInitialized) {
+        if (data.siteFooter && typeof data.siteFooter === 'object') {
+          syncedFooter = saveCachedSiteFooterSettings(data.siteFooter as Partial<SiteFooterSettings>);
+        }
+        markCooldownSynced('siteFooter', 'all', false);
+      }
+
       if (data.quotaLimited && data.fallback) {
         notifyQuotaState(true);
       } else if (!data.quotaLimited && initializedSet.size > 0) {
@@ -390,6 +401,7 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         quotaLimited: Boolean(data.quotaLimited),
         fallback: Boolean(data.fallback),
         featuredStudents: Array.isArray(data.featuredStudents) ? data.featuredStudents : undefined,
+        siteFooter: syncedFooter,
       };
     } catch {
       return { ok: false, fallback: true };
@@ -4848,6 +4860,7 @@ export async function createPoll(
   }) as PollItem;
 
   offlineStore.saveItem('polls', payload);
+  notifyCollectionMutated('polls');
   await persistSetWithOutbox('polls', ref.id, payload, false, 6000);
   await logAuditAction(actor, 'Yangi so‘rovnoma yaratildi', 'polls', ref.id, payload.title);
   return payload;
@@ -4864,6 +4877,7 @@ export async function updatePoll(
   if (existing) {
     offlineStore.saveItem('polls', { ...existing, ...patch });
   }
+  notifyCollectionMutated('polls');
   await persistSetWithOutbox('polls', id, patch, true, 6000);
   await logAuditAction(actor, 'So‘rovnoma yangilandi', 'polls', id, updates.title || existing?.title || id);
 }
@@ -4929,6 +4943,7 @@ export async function castPollVote(
       'Ovozni saqlashda vaqt tugadi.'
     );
     offlineStore.saveItem('polls', updatedPoll);
+    notifyCollectionMutated('polls');
     return updatedPoll;
   } catch (err: any) {
     if (isQuotaOrOfflineError(err)) {
@@ -4936,6 +4951,7 @@ export async function castPollVote(
       if (local) {
         const next = applyLocalVote(local);
         offlineStore.saveItem('polls', next);
+        notifyCollectionMutated('polls');
         await persistSetWithOutbox('polls', pollId, removeUndefinedFields(next), true, 5000);
         return next;
       }
@@ -4944,6 +4960,196 @@ export async function castPollVote(
   }
 }
 
+// ----------------- SITE FOOTER & AUTHOR SETTINGS -----------------
 
+const SITE_FOOTER_STORAGE_KEY = 'iqtidor_site_footer_v1';
+const siteFooterListeners = new Set<(settings: SiteFooterSettings) => void>();
 
+export const DEFAULT_SITE_FOOTER_SETTINGS: SiteFooterSettings = {
+  id: 'siteFooter',
+  organizationName: 'Toshkent kimyo-texnologiya instituti Yangiyer filiali',
+  departmentName: 'Iqtidorli talabalarning ilmiy-tadqiqot faoliyatini tashkil etish bo‘limi',
+  platformDescription:
+    'Talabalarning ilmiy-innovatsion loyihalari, startap tashabbuslari, online olimpiadalari va elektron portfoliolarini birlashtiruvchi yagona raqamli platforma.',
+  authorName: '',
+  authorTitle: 'Platforma muallifi va ishlab chiquvchisi',
+  authorBio: '',
+  authorPhotoUrl: '',
+  showAuthorCard: true,
+  phone: '',
+  telegramUrl: '',
+  email: '',
+  websiteUrl: '',
+  address: 'Sirdaryo viloyati, Yangiyer shahri',
+  workHours: 'Dushanba – Shanba, 09:00 – 18:00',
+  copyrightText: `© ${new Date().getFullYear()} TKTI Yangiyer filiali. Barcha huquqlar himoyalangan.`,
+};
 
+export function normalizeSiteFooterSettings(raw?: Partial<SiteFooterSettings> | null): SiteFooterSettings {
+  const src = raw || {};
+  return {
+    ...DEFAULT_SITE_FOOTER_SETTINGS,
+    ...src,
+    id: 'siteFooter',
+    organizationName:
+      typeof src.organizationName === 'string' && src.organizationName.trim()
+        ? src.organizationName.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.organizationName,
+    departmentName:
+      typeof src.departmentName === 'string'
+        ? src.departmentName.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.departmentName,
+    platformDescription:
+      typeof src.platformDescription === 'string'
+        ? src.platformDescription.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.platformDescription,
+    authorName: typeof src.authorName === 'string' ? src.authorName.trim() : '',
+    authorTitle:
+      typeof src.authorTitle === 'string'
+        ? src.authorTitle.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.authorTitle,
+    authorBio: typeof src.authorBio === 'string' ? src.authorBio.trim() : '',
+    authorPhotoUrl: typeof src.authorPhotoUrl === 'string' ? src.authorPhotoUrl.trim() : '',
+    showAuthorCard: src.showAuthorCard !== false,
+    phone: typeof src.phone === 'string' ? src.phone.trim() : '',
+    telegramUrl: typeof src.telegramUrl === 'string' ? src.telegramUrl.trim() : '',
+    email: typeof src.email === 'string' ? src.email.trim() : '',
+    websiteUrl: typeof src.websiteUrl === 'string' ? src.websiteUrl.trim() : '',
+    address:
+      typeof src.address === 'string'
+        ? src.address.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.address,
+    workHours:
+      typeof src.workHours === 'string'
+        ? src.workHours.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.workHours,
+    copyrightText:
+      typeof src.copyrightText === 'string' && src.copyrightText.trim()
+        ? src.copyrightText.trim()
+        : DEFAULT_SITE_FOOTER_SETTINGS.copyrightText,
+  };
+}
+
+export function getCachedSiteFooterSettings(): SiteFooterSettings {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = localStorage.getItem(SITE_FOOTER_STORAGE_KEY);
+      if (raw) {
+        return normalizeSiteFooterSettings(JSON.parse(raw));
+      }
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return DEFAULT_SITE_FOOTER_SETTINGS;
+}
+
+export function saveCachedSiteFooterSettings(partial: Partial<SiteFooterSettings>): SiteFooterSettings {
+  const normalized = normalizeSiteFooterSettings(partial);
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(SITE_FOOTER_STORAGE_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // ignore storage write error
+  }
+  for (const listener of siteFooterListeners) {
+    try {
+      listener(normalized);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  return normalized;
+}
+
+export function subscribeLocalSiteFooter(cb: (settings: SiteFooterSettings) => void): () => void {
+  siteFooterListeners.add(cb);
+  return () => {
+    siteFooterListeners.delete(cb);
+  };
+}
+
+export function subscribeSiteFooterSettings(
+  onUpdate: (settings: SiteFooterSettings) => void
+): Unsubscribe {
+  const unsubLocal = subscribeLocalSiteFooter(onUpdate);
+  if (isWithinCooldown('siteFooter', 'all', CATALOG_SYNC_COOLDOWN_MS)) {
+    return unsubLocal;
+  }
+
+  let cancelled = false;
+  const syncKey = 'siteFooter:all';
+  if (!inFlightCollectionSyncs.has(syncKey)) {
+    const syncPromise = (async () => {
+      try {
+        const ref = doc(db, 'settings', 'siteFooter');
+        const snap = await withFirestoreTimeout(getDoc(ref), 8000);
+        if (!cancelled && snap.exists()) {
+          const normalized = saveCachedSiteFooterSettings(snap.data() as Partial<SiteFooterSettings>);
+          onUpdate(normalized);
+        }
+        markCooldownSynced('siteFooter', 'all', false);
+      } catch (err) {
+        handleSubscriptionError('siteFooter', err);
+      } finally {
+        inFlightCollectionSyncs.delete(syncKey);
+      }
+    })();
+    inFlightCollectionSyncs.set(syncKey, syncPromise);
+  }
+
+  return () => {
+    cancelled = true;
+    unsubLocal();
+  };
+}
+
+export async function saveSiteFooterSettings(
+  settings: Partial<SiteFooterSettings>,
+  actor: { id: string; fullName: string; role: UserRole }
+): Promise<SiteFooterSettings> {
+  if (actor.role !== 'superAdmin') {
+    throw new Error('Sayt va muallif ma’lumotlarini faqat Super Admin o‘zgartira oladi.');
+  }
+
+  const timestamp = new Date().toISOString();
+  const normalized = normalizeSiteFooterSettings({
+    ...settings,
+    updatedAt: timestamp,
+    updatedBy: actor.fullName,
+    updatedById: actor.id,
+  });
+
+  const payload = removeUndefinedFields({
+    ...normalized,
+    id: 'siteFooter',
+    updatedAt: timestamp,
+    updatedBy: actor.fullName,
+    updatedById: actor.id,
+  });
+
+  const ref = doc(db, 'settings', 'siteFooter');
+  await withFirestoreTimeout(
+    setDoc(ref, payload),
+    10000,
+    'Sayt sozlamalarini Firestore’ga saqlashda vaqt tugadi.'
+  );
+
+  saveCachedSiteFooterSettings(normalized);
+  notifyCollectionMutated('siteFooter');
+
+  try {
+    await logAuditAction(
+      actor,
+      'Sayt va muallif ma’lumotlarini yangilash',
+      'settings',
+      'siteFooter',
+      `Bosh sahifa pastki qismi va muallif ma’lumotlari yangilandi (${normalized.authorName || normalized.organizationName}).`
+    );
+  } catch (err: any) {
+    console.warn('Could not log audit action for siteFooter:', err?.message || err);
+  }
+
+  return normalized;
+}

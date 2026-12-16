@@ -52,7 +52,6 @@ import { getShareUrl, shareToTelegram, copyShareLink, shareOlympiadToTelegram } 
 import { getOlympiadPhase, formatOlympiadDateTime } from '../lib/olympiadApi';
 import { AutoLinkedText } from './AutoLinkedText';
 import { ClubsScheduleView } from './ClubsScheduleView';
-import { PollsSection } from './polls/PollsSection';
 
 interface Props {
   students: StudentProfile[];
@@ -84,6 +83,8 @@ interface Props {
   onUnenrollClub?: (clubId: string) => void;
   activePublicTab?: 'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar';
   onChangePublicTab?: (tab: 'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar') => void;
+  activeFeedTab?: 'events' | 'olympiads' | 'announcements';
+  onChangeFeedTab?: (tab: 'events' | 'olympiads' | 'announcements') => void;
 }
 
 export const PublicLandingPage: React.FC<Props> = ({
@@ -116,11 +117,22 @@ export const PublicLandingPage: React.FC<Props> = ({
   onUnenrollClub,
   activePublicTab = 'home',
   onChangePublicTab,
+  activeFeedTab,
+  onChangeFeedTab,
 }) => {
   // Search & Filters
+  const [internalFeedTab, setInternalFeedTab] = useState<'events' | 'olympiads' | 'announcements'>('events');
+  const currentFeedTab = activeFeedTab ?? internalFeedTab;
+  const setFeedTab = (tab: 'events' | 'olympiads' | 'announcements') => {
+    setInternalFeedTab(tab);
+    onChangeFeedTab?.(tab);
+  };
+
   const [eventFilter, setEventFilter] = useState<'all' | 'upcoming' | 'ongoing' | 'olimpiada'>('all');
   const [projectFilter, setProjectFilter] = useState<'all' | 'startap' | 'loyiha'>('all');
-  const [achievementCategory, setAchievementCategory] = useState<string>('all');
+  const [showAllEvents, setShowAllEvents] = useState(false);
+  const [showAllOlympiads, setShowAllOlympiads] = useState(false);
+  const [showAllAnnouncements, setShowAllAnnouncements] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const notifyUser = (type: 'success' | 'error' | 'info', message: string) => {
@@ -192,12 +204,14 @@ export const PublicLandingPage: React.FC<Props> = ({
     return list.filter(p => p.type === projectFilter);
   }, [projects, projectFilter]);
 
-  // Filtered Achievements (Approved only)
-  const publicAchievements = useMemo(() => {
-    const list = achievements.filter(a => a.status === 'Tasdiqlangan');
-    if (achievementCategory === 'all') return list;
-    return list.filter(a => a.category === achievementCategory);
-  }, [achievements, achievementCategory]);
+  const activeOnlineOlympiadsCount = useMemo(
+    () => publicOnlineOlympiads.filter(o => getOlympiadPhase(o) === 'active').length,
+    [publicOnlineOlympiads]
+  );
+
+  const visibleEvents = showAllEvents ? filteredEvents : filteredEvents.slice(0, 6);
+  const visibleOlympiads = showAllOlympiads ? publicOnlineOlympiads : publicOnlineOlympiads.slice(0, 6);
+  const visibleAnnouncements = showAllAnnouncements ? announcements : announcements.slice(0, 6);
 
   // Top 3 Active Students designated by Admin
   const topActiveStudents = useMemo(() => {
@@ -263,18 +277,17 @@ export const PublicLandingPage: React.FC<Props> = ({
         <div className="absolute bottom-0 left-0 -mb-16 -ml-16 w-72 h-72 rounded-full bg-emerald-100/40 blur-3xl pointer-events-none" />
         
         <div className="relative max-w-4xl mx-auto text-center space-y-6">
-          {/* Institutional Badge */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-50 border border-blue-200/80 text-blue-900 text-xs font-semibold shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Toshkent kimyo-texnologiya instituti Yangiyer filiali</span>
-          </div>
+          {/* Institutional Descriptor */}
+          <p className="text-xs sm:text-sm font-bold text-blue-900 tracking-wide">
+            Toshkent kimyo-texnologiya instituti Yangiyer filiali
+          </p>
 
           {/* Main Hero Headings */}
           <div className="space-y-2">
-            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-slate-900 tracking-tight leading-tight">
+            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-slate-900 tracking-tight leading-tight text-balance">
               IQTIDORLI TALABALAR
             </h1>
-            <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-blue-900 tracking-tight">
+            <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-blue-900 tracking-tight text-balance">
               ILMIY VA INNOVATSION PLATFORMASI
             </h2>
           </div>
@@ -293,7 +306,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                   e.preventDefault();
                   window.location.hash = '#dashboard';
                 }}
-                className="min-h-[42px] px-5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs shadow-xs transition-all flex items-center gap-2 active:scale-[0.99]"
+                className="min-h-[42px] px-5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs shadow-xs transition-all flex items-center gap-2 active:scale-[0.99] whitespace-nowrap shrink-0"
               >
                 <span>Mening kabinetim</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -302,33 +315,53 @@ export const PublicLandingPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onOpenLogin}
-                className="min-h-[42px] px-5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs shadow-xs transition-all flex items-center gap-2 active:scale-[0.99] cursor-pointer"
+                className="min-h-[42px] px-5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs shadow-xs transition-all flex items-center gap-2 active:scale-[0.99] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>Platformaga kirish</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
-            <a
-              href="#tadbirlar"
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5"
+            <button
+              type="button"
+              onClick={() => {
+                setFeedTab('events');
+                document.getElementById('tadbirlar')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Calendar className="w-3.5 h-3.5 text-blue-900" />
               <span>Tadbirlar</span>
-            </a>
+            </button>
 
-            <a
-              href="#elonlar"
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5"
+            <button
+              type="button"
+              onClick={() => {
+                setFeedTab('olympiads');
+                document.getElementById('tadbirlar')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trophy className="w-3.5 h-3.5 text-amber-600" />
+              <span>Olimpiadalar</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFeedTab('announcements');
+                document.getElementById('tadbirlar')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Bell className="w-3.5 h-3.5 text-amber-600" />
               <span>E'lonlar</span>
-            </a>
+            </button>
 
             <button
               type="button"
               onClick={() => onChangePublicTab?.('loyihalar')}
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Rocket className="w-3.5 h-3.5 text-emerald-600" />
               <span>Loyihalar & Startaplar</span>
@@ -337,7 +370,7 @@ export const PublicLandingPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onChangePublicTab?.('yonalishlar')}
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <GraduationCap className="w-3.5 h-3.5 text-purple-700" />
               <span>Yo‘nalishlar</span>
@@ -346,7 +379,7 @@ export const PublicLandingPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onChangePublicTab?.('togaraklar')}
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
               <span>To‘garaklar</span>
@@ -354,7 +387,7 @@ export const PublicLandingPage: React.FC<Props> = ({
 
             <a
               href="#faol-talabalar"
-              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold text-xs transition-all flex items-center gap-1.5"
+              className="min-h-[42px] px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold text-xs transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Trophy className="w-3.5 h-3.5 text-amber-600" />
               <span>Top-3 talabalar</span>
@@ -760,511 +793,574 @@ export const PublicLandingPage: React.FC<Props> = ({
       </section>
 
       {/* ========================================================================= */}
-      {/* 3. TADBIRLAR SECTION */}
+      {/* 3. YAGONA ILMIY LENTA: TADBIRLAR, OLIMPIADALAR VA E'LONLAR */}
       {/* ========================================================================= */}
-      <section id="tadbirlar" className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
+      <section id="tadbirlar" className="space-y-5 scroll-mt-20">
+        <span id="olimpiadalar" className="sr-only" aria-hidden="true" />
+        <span id="elonlar" className="sr-only" aria-hidden="true" />
+
+        {/* Unified Section Header */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" />
-              <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider">
-                Ilmiy jarayonlar
-              </span>
-            </div>
+            <span className="text-xs font-bold text-blue-900 uppercase tracking-wider block mb-1">
+              Ilmiy hayot va rasmiy yangiliklar
+            </span>
             <h3 className="text-xl sm:text-2xl font-bold text-slate-900">
-              Yaqin tadbirlar va tanlovlar
+              Tadbirlar, Olimpiadalar va E'lonlar
             </h3>
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              Universitet konferensiyalari, seminarlar, olimpiadalar va startap tanlovlari
+              Konferensiyalar, onlayn fan olimpiadalari hamda universitet e'lonlari bitta bo‘limda
             </p>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
-            {/* Event Status Filter */}
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold flex-wrap">
+          <div className="flex items-center gap-2 self-start lg:self-auto flex-wrap">
+            {/* Primary Segmented Switcher */}
+            <div
+              role="tablist"
+              aria-label="Tadbirlar, olimpiadalar va e'lonlar"
+              className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/80 overflow-x-auto max-w-full"
+            >
               <button
                 type="button"
-                onClick={() => setEventFilter('all')}
-                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                  eventFilter === 'all'
-                    ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                role="tab"
+                aria-selected={currentFeedTab === 'events'}
+                onClick={() => setFeedTab('events')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                  currentFeedTab === 'events'
+                    ? 'bg-white text-blue-950 shadow-2xs font-bold'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Barchasi ({events.length})
+                <Calendar className="w-3.5 h-3.5 text-blue-900" />
+                <span>Tadbirlar va tanlovlar</span>
+                <span className="text-[11px] font-bold tabular-nums text-slate-400">
+                  {events.length}
+                </span>
               </button>
+
               <button
                 type="button"
-                onClick={() => setEventFilter('olimpiada')}
-                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
-                  eventFilter === 'olimpiada'
-                    ? 'bg-amber-100 text-amber-950 border border-amber-300 shadow-2xs font-bold'
-                    : 'text-amber-800 hover:text-amber-950 hover:bg-amber-50'
+                role="tab"
+                aria-selected={currentFeedTab === 'olympiads'}
+                onClick={() => setFeedTab('olympiads')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                  currentFeedTab === 'olympiads'
+                    ? 'bg-white text-blue-950 shadow-2xs font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Trophy className="w-3.5 h-3.5 text-amber-600" />
-                <span>Olimpiadalar ({olympiadsCount})</span>
+                <span>Onlayn olimpiadalar</span>
+                <span className="text-[11px] font-bold tabular-nums text-slate-400">
+                  {publicOnlineOlympiads.length}
+                </span>
               </button>
+
               <button
                 type="button"
-                onClick={() => setEventFilter('upcoming')}
-                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                  eventFilter === 'upcoming'
-                    ? 'bg-white text-blue-900 shadow-2xs font-bold'
+                role="tab"
+                aria-selected={currentFeedTab === 'announcements'}
+                onClick={() => setFeedTab('announcements')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                  currentFeedTab === 'announcements'
+                    ? 'bg-white text-blue-950 shadow-2xs font-bold'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Rejalashtirilgan
-              </button>
-              <button
-                type="button"
-                onClick={() => setEventFilter('ongoing')}
-                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                  eventFilter === 'ongoing'
-                    ? 'bg-white text-emerald-800 shadow-2xs font-bold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Davom etmoqda
+                <Bell className="w-3.5 h-3.5 text-amber-600" />
+                <span>Universitet e'lonlari</span>
+                <span className="text-[11px] font-bold tabular-nums text-slate-400">
+                  {announcements.length}
+                </span>
               </button>
             </div>
 
             <button
               type="button"
-              onClick={e => handleCopy(e, 'section', 'tadbirlar', 'Tadbirlar bo‘limi')}
-              className="p-2 text-slate-500 hover:text-blue-900 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors cursor-pointer"
-              title="Tadbirlar bo‘limi havolasini nusxalash"
+              onClick={e =>
+                handleCopy(
+                  e,
+                  'section',
+                  currentFeedTab === 'olympiads'
+                    ? 'olimpiadalar'
+                    : currentFeedTab === 'announcements'
+                    ? 'elonlar'
+                    : 'tadbirlar',
+                  currentFeedTab === 'olympiads'
+                    ? 'Online olimpiadalar bo‘limi'
+                    : currentFeedTab === 'announcements'
+                    ? 'E\'lonlar bo‘limi'
+                    : 'Tadbirlar bo‘limi'
+                )
+              }
+              className="p-2.5 text-slate-500 hover:text-blue-900 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors cursor-pointer shrink-0"
+              title="Bo‘lim havolasini nusxalash"
             >
               <Share2 className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Events Grid */}
-        {filteredEvents.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredEvents.map(event => {
-              const participantCount = event.participantIds?.length || 0;
-              const isUpcoming = event.status === 'Rejalashtirilgan';
-              const isOngoing = event.status === 'Davom etmoqda';
-              const isCopied = copiedId === event.id;
-              const eventShareUrl = getShareUrl('event', event.id);
-
-              return (
-                <div
-                  key={event.id}
-                  className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-sm transition-all p-5 flex flex-col justify-between group"
+        {/* TAB 1: EVENTS & COMPETITIONS */}
+        {currentFeedTab === 'events' && (
+          <div className="space-y-4">
+            {/* Compact Sub-filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl text-xs font-semibold overflow-x-auto max-w-full">
+                <button
+                  type="button"
+                  onClick={() => setEventFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    eventFilter === 'all'
+                      ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <div className="space-y-3">
-                    {/* Status & Date badge */}
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-1.5">
-                        {(event.eventType === 'Olimpiada' || event.title.toLowerCase().includes('olimpiada')) && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-black bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs">
-                            <Trophy className="w-3 h-3 text-amber-600" />
-                            <span>Olimpiada</span>
-                          </span>
-                        )}
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${
-                            isOngoing
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : isUpcoming
-                              ? 'bg-blue-50 text-blue-800 border-blue-200'
-                              : 'bg-slate-100 text-slate-700 border-slate-200'
-                          }`}
-                        >
-                          {isOngoing && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />}
-                          <span>{event.status}</span>
-                        </span>
-                      </div>
+                  Barchasi ({events.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEventFilter('olimpiada')}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                    eventFilter === 'olimpiada'
+                      ? 'bg-white text-amber-900 shadow-2xs font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Olimpiadalar ({olympiadsCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEventFilter('upcoming')}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    eventFilter === 'upcoming'
+                      ? 'bg-white text-blue-900 shadow-2xs font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Rejalashtirilgan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEventFilter('ongoing')}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    eventFilter === 'ongoing'
+                      ? 'bg-white text-emerald-800 shadow-2xs font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Davom etmoqda
+                </button>
+              </div>
+            </div>
 
-                      <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{event.date}</span>
-                      </span>
-                    </div>
+            {visibleEvents.length > 0 ? (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {visibleEvents.map(event => {
+                    const participantCount = event.participantIds?.length || 0;
+                    const isUpcoming = event.status === 'Rejalashtirilgan';
+                    const isOngoing = event.status === 'Davom etmoqda';
+                    const isOlympiadEvent =
+                      event.eventType === 'Olimpiada' || (event.title || '').toLowerCase().includes('olimpiada');
+                    const isCopied = copiedId === event.id;
+                    const eventShareUrl = getShareUrl('event', event.id);
 
-                    <h4
-                      onClick={() => onOpenEventDetail(event)}
-                      className="text-base font-bold text-slate-900 hover:text-blue-900 cursor-pointer transition-colors leading-snug line-clamp-2"
-                    >
-                      {event.title}
-                    </h4>
-
-                    <div className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                      <AutoLinkedText text={event.description} />
-                    </div>
-
-                    {/* Metadata items */}
-                    <div className="space-y-1.5 pt-1 text-xs text-slate-600">
-                      <div className="flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>Vaqt: {event.time || 'Belgilanmagan'}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="truncate">Manzil: {event.location || 'Filial binosi'}</span>
-                      </div>
-                      {event.deadline && (
-                        <div className="flex items-center gap-2 text-rose-600 font-semibold">
-                          <Clock className="w-3.5 h-3.5 shrink-0" />
-                          <span>Muddati: {event.deadline}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Card Footer with Buttons and Share */}
-                  <div className="pt-4 mt-4 border-t border-slate-100 space-y-3">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>
-                        Ishtirokchilar:{' '}
-                        <strong className="text-slate-800 font-bold">
-                          {participantCount}
-                          {event.participantsLimit ? ` / ${event.participantsLimit}` : ''}
-                        </strong>
-                      </span>
-                      
-                      {/* Direct Share Icons */}
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={e => handleCopy(e, 'event', event.id, event.title)}
-                          className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
-                            isCopied
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                              : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
-                          }`}
-                          title="Tadbir havolasini nusxalash"
-                        >
-                          {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            shareToTelegram({
-                              title: event.title,
-                              url: eventShareUrl,
-                              category: 'Tadbir / Tanlov',
-                              details: [
-                                `📅 Sana: ${event.date}`,
-                                `⏰ Vaqt: ${event.time || 'Belgilanmagan'}`,
-                                `📍 Manzil: ${event.location || 'TKTI Yangiyer filiali'}`,
-                                event.deadline ? `⏳ Oxirgi muddat: ${event.deadline}` : '',
-                              ],
-                              extraText: event.description ? event.description.slice(0, 160) + '...' : '',
-                            });
-                          }}
-                          className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
-                          title="Telegram kanal yoki guruhda ulashish"
-                        >
-                          <Send className="w-3 h-3 text-sky-600" />
-                          <span>Telegram</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenEventDetail(event)}
-                        className="flex-1 px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer text-center"
+                    return (
+                      <div
+                        key={event.id}
+                        className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:border-blue-300 transition-all p-5 flex flex-col justify-between"
                       >
-                        Batafsil
-                      </button>
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                            <span
+                              className={`font-bold ${
+                                isOngoing
+                                  ? 'text-emerald-700'
+                                  : isUpcoming
+                                  ? 'text-blue-900'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {isOlympiadEvent ? 'Olimpiada · ' : ''}
+                              {event.status}
+                            </span>
+                            <span className="font-mono tabular-nums shrink-0">{event.date}</span>
+                          </div>
 
-                      {currentUser?.role === 'student' ? (
-                        <button
-                          type="button"
-                          onClick={() => onOpenEventDetail(event)}
-                          className={`flex-1 px-3 py-2 text-xs font-semibold text-white rounded-xl transition-colors cursor-pointer text-center ${
-                            event.eventType === 'Olimpiada' || (event.title || '').toLowerCase().includes('olimpiada')
-                              ? 'bg-amber-600 hover:bg-amber-700 shadow-2xs'
-                              : 'bg-blue-900 hover:bg-blue-800'
-                          }`}
-                        >
-                          {event.eventType === 'Olimpiada' || (event.title || '').toLowerCase().includes('olimpiada')
-                            ? '🏆 Ro‘yxatdan o‘tish'
-                            : 'Ro‘yxatdan o‘tish'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={onOpenLogin}
-                          className="flex-1 px-3 py-2 text-xs font-semibold text-slate-700 hover:text-blue-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer text-center"
-                          title="Ro‘yxatdan o‘tish uchun tizimga kiring"
-                        >
-                          {event.eventType === 'Olimpiada' || (event.title || '').toLowerCase().includes('olimpiada')
-                            ? '🏆 Qatnashish'
-                            : 'Qatnashish'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                          <h4
+                            onClick={() => onOpenEventDetail(event)}
+                            className="text-base font-bold text-slate-900 hover:text-blue-900 cursor-pointer transition-colors leading-snug line-clamp-2"
+                          >
+                            {event.title}
+                          </h4>
+
+                          <div className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                            <AutoLinkedText text={event.description} />
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-slate-500">
+                            <span>{event.time || 'Vaqt belgilanmagan'}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{event.location || 'Filial binosi'}</span>
+                            {event.deadline && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-rose-600 font-semibold">Muddat: {event.deadline}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="pt-4 mt-4 border-t border-slate-100 space-y-3">
+                          <div className="flex items-center justify-between text-xs text-slate-500">
+                            <span className="tabular-nums">
+                              Ishtirokchilar:{' '}
+                              <strong className="text-slate-800 font-bold">
+                                {participantCount}
+                                {event.participantsLimit ? ` / ${event.participantsLimit}` : ''}
+                              </strong>
+                            </span>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={e => handleCopy(e, 'event', event.id, event.title)}
+                                className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
+                                  isCopied
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                    : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
+                                title="Tadbir havolasini nusxalash"
+                              >
+                                {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  shareToTelegram({
+                                    title: event.title,
+                                    url: eventShareUrl,
+                                    category: 'Tadbir / Tanlov',
+                                    details: [
+                                      `📅 Sana: ${event.date}`,
+                                      `⏰ Vaqt: ${event.time || 'Belgilanmagan'}`,
+                                      `📍 Manzil: ${event.location || 'TKTI Yangiyer filiali'}`,
+                                      event.deadline ? `⏳ Oxirgi muddat: ${event.deadline}` : '',
+                                    ],
+                                    extraText: event.description ? event.description.slice(0, 160) + '...' : '',
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Telegram kanal yoki guruhda ulashish"
+                              >
+                                <Send className="w-3 h-3 text-sky-600" />
+                                <span>Telegram</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenEventDetail(event)}
+                              className="flex-1 px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap"
+                            >
+                              Batafsil
+                            </button>
+
+                            {currentUser?.role === 'student' ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenEventDetail(event)}
+                                className={`flex-1 px-3 py-2 text-xs font-semibold text-white rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap ${
+                                  isOlympiadEvent
+                                    ? 'bg-amber-600 hover:bg-amber-700'
+                                    : 'bg-blue-900 hover:bg-blue-800'
+                                }`}
+                              >
+                                Ro‘yxatdan o‘tish
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={onOpenLogin}
+                                className="flex-1 px-3 py-2 text-xs font-semibold text-slate-700 hover:text-blue-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap"
+                                title="Ro‘yxatdan o‘tish uchun tizimga kiring"
+                              >
+                                Qatnashish
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
-            <Calendar className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="text-sm font-semibold">Ushbu holatda tadbirlar mavjud emas</p>
-            <p className="text-xs text-slate-400 mt-1">Yangi tadbirlar e'lon qilinganda bu yerda ko‘rinadi</p>
+
+                {filteredEvents.length > 6 && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllEvents(prev => !prev)}
+                      className="px-4 py-2 text-xs font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-slate-200 rounded-xl transition-colors cursor-pointer"
+                    >
+                      {showAllEvents
+                        ? 'Kamroq ko‘rsatish'
+                        : `Barcha tadbirlarni ko‘rish (${filteredEvents.length} ta)`}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
+                <Calendar className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold">Ushbu holatda tadbirlar mavjud emas</p>
+                <p className="text-xs text-slate-400 mt-1">Yangi tadbirlar e'lon qilinganda bu yerda ko‘rinadi</p>
+              </div>
+            )}
           </div>
         )}
 
-        {/* ONLINE OLYMPIADS SHOWCASE */}
-        {publicOnlineOlympiads.length > 0 && (
-          <div id="olimpiadalar" className="bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 rounded-3xl p-5 sm:p-7 text-white shadow-sm border border-slate-800 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-400/15 text-amber-300 border border-amber-400/30 text-[11px] font-bold uppercase tracking-wider mb-2">
-                  <Trophy className="w-3.5 h-3.5" />
-                  <span>Online Test va Olimpiadalar</span>
-                </div>
-                <h4 className="text-lg sm:text-xl font-bold text-white">
+        {/* TAB 2: ONLINE OLYMPIADS */}
+        {currentFeedTab === 'olympiads' && (
+          <div className="space-y-4">
+            <div className="bg-slate-900 rounded-2xl px-5 py-4 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-sm font-bold">
                   Onlayn fan olimpiadalari va bilim sinovlari
-                </h4>
-                <p className="text-xs text-blue-200/80 mt-1">
+                  {activeOnlineOlympiadsCount > 0 ? ` (${activeOnlineOlympiadsCount} ta faol)` : ''}
+                </p>
+                <p className="text-xs text-blue-200/85">
                   Tizim orqali test topshiring, avtomatik reytingga kiring va QR-kodli rasmiy diplom oling
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={e => handleCopy(e, 'section', 'olimpiadalar', 'Online olimpiadalar bo‘limi')}
-                  className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 transition-colors cursor-pointer"
-                  title="Online olimpiadalar bo‘limi havolasini nusxalash"
-                >
-                  <Share2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenOnlineOlympiads || onOpenLogin}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors shrink-0 cursor-pointer"
-                >
-                  <span>{currentUser ? 'Test tizimiga o‘tish' : 'Kirish va test topshirish'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onOpenOnlineOlympiads || onOpenLogin}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                <span>{currentUser ? 'Test tizimiga o‘tish' : 'Kirish va test topshirish'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {publicOnlineOlympiads.slice(0, 6).map(ol => {
-                const phase = getOlympiadPhase(ol);
-                const badgeText =
-                  phase === 'active'
-                    ? 'Hozir davom etmoqda'
-                    : phase === 'upcoming'
-                    ? 'Rejalashtirilgan'
-                    : 'Yakunlangan';
-                const badgeClass =
-                  phase === 'active'
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
-                    : phase === 'upcoming'
-                    ? 'bg-blue-500/20 text-blue-200 border-blue-400/30'
-                    : 'bg-slate-700/60 text-slate-300 border-slate-600';
-                const isCopied = copiedId === ol.id;
-                const olShareUrl = getShareUrl('olympiad', ol.id);
+            {visibleOlympiads.length > 0 ? (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {visibleOlympiads.map(ol => {
+                    const phase = getOlympiadPhase(ol);
+                    const statusLabel =
+                      phase === 'active'
+                        ? 'Hozir davom etmoqda'
+                        : phase === 'upcoming'
+                        ? 'Rejalashtirilgan'
+                        : 'Yakunlangan';
+                    const statusColor =
+                      phase === 'active'
+                        ? 'text-emerald-700'
+                        : phase === 'upcoming'
+                        ? 'text-blue-900'
+                        : 'text-slate-500';
+                    const isCopied = copiedId === ol.id;
+                    const olShareUrl = getShareUrl('olympiad', ol.id);
 
-                return (
-                  <div
-                    key={ol.id}
-                    className="rounded-2xl bg-white/8 border border-white/12 p-4 flex flex-col justify-between gap-3 hover:bg-white/12 transition-colors"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${badgeClass}`}>
-                          {badgeText}
-                        </span>
-                        <span className="text-[11px] font-semibold text-amber-300 truncate">
-                          {ol.subject}
-                        </span>
-                      </div>
-                      <h5
-                        onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
-                        className="text-sm font-bold text-white hover:text-amber-300 transition-colors line-clamp-2 leading-snug cursor-pointer"
+                    return (
+                      <div
+                        key={ol.id}
+                        className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:border-blue-300 transition-all p-5 flex flex-col justify-between gap-4"
                       >
-                        {ol.title}
-                      </h5>
-                      <div className="text-[11px] text-blue-100/80 space-y-1">
-                        <div className="flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                          <span>{ol.durationMinutes} daqiqa • {ol.questionCount} ta savol</span>
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className={`font-bold ${statusColor}`}>{statusLabel}</span>
+                            <span className="font-semibold text-slate-500 truncate">{ol.subject}</span>
+                          </div>
+
+                          <h4
+                            onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
+                            className="text-base font-bold text-slate-900 hover:text-blue-900 transition-colors line-clamp-2 leading-snug cursor-pointer"
+                          >
+                            {ol.title}
+                          </h4>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 tabular-nums">
+                            <span>{ol.durationMinutes} daqiqa</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{ol.questionCount} ta savol</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatOlympiadDateTime(ol.startTime)}</span>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <Calendar className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-                          <span>{formatOlympiadDateTime(ol.startTime)}</span>
+
+                        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <button
+                              type="button"
+                              onClick={e => handleCopy(e, 'olympiad', ol.id, ol.title)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                                isCopied
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                              title="Olimpiada havolasini nusxalash"
+                            >
+                              {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                              <span>{isCopied ? 'Nusxalandi' : 'Havola'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                shareOlympiadToTelegram(ol, olShareUrl);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Telegramda ulashish"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>Telegram</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
+                            className="w-full py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            {phase === 'ended' ? 'Natija va ma’lumotlar' : currentUser ? 'Olimpiadaga o‘tish' : 'Batafsil va qatnashish'}
+                          </button>
                         </div>
                       </div>
-                    </div>
+                    );
+                  })}
+                </div>
 
-                    <div className="space-y-2 pt-2 border-t border-white/10">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <button
-                          type="button"
-                          onClick={e => handleCopy(e, 'olympiad', ol.id, ol.title)}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
-                            isCopied
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                              : 'bg-white/10 hover:bg-white/20 text-blue-100 border-white/15'
-                          }`}
-                          title="Olimpiada havolasini nusxalash"
-                        >
-                          {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          <span>{isCopied ? 'Nusxalandi' : 'Havola'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            shareOlympiadToTelegram(ol, olShareUrl);
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border border-sky-400/30 flex items-center gap-1 transition-colors cursor-pointer"
-                          title="Telegramda ulashish"
-                        >
-                          <Send className="w-3 h-3" />
-                          <span>Telegram</span>
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
-                        className="w-full py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        {phase === 'ended' ? 'Natija va ma’lumotlar' : currentUser ? 'Olimpiadaga o‘tish' : 'Batafsil va qatnashish'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* ========================================================================= */}
-      {/* 4. RASMIY E'LONLAR SECTION */}
-      {/* ========================================================================= */}
-      <section id="elonlar" className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-              <span className="text-xs font-bold text-amber-700 uppercase tracking-wider flex items-center gap-1.5">
-                <Bell className="w-3.5 h-3.5 text-amber-600" />
-                <span>Rasmiy xabarnomalar</span>
-              </span>
-            </div>
-            <h3 className="text-xl sm:text-2xl font-bold text-slate-900">
-              Universitet e'lonlari
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              O'quv jarayonlari, ilmiy tanlovlar va muhim ma'muriy yangiliklar
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={e => handleCopy(e, 'section', 'elonlar', 'E\'lonlar bo‘limi')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition-all cursor-pointer shadow-2xs self-start sm:self-auto"
-            title="E'lonlar bo‘limi havolasini nusxalash"
-          >
-            <Share2 className="w-3.5 h-3.5 text-slate-500" />
-            <span>Bo‘lim havolasi</span>
-          </button>
-        </div>
-
-        {announcements.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {announcements.slice(0, 6).map(ann => {
-              const isCopied = copiedId === ann.id;
-              const annShareUrl = getShareUrl('announcement', ann.id);
-
-              return (
-                <div
-                  key={ann.id}
-                  className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-sm transition-all p-5 flex flex-col justify-between"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                        {ann.audience || 'Umumiy'}
-                      </span>
-                      <span className="text-xs text-slate-400 font-mono flex items-center gap-1">
-                        <Calendar className="w-3 h-3" />
-                        <span>{ann.date}</span>
-                      </span>
-                    </div>
-
-                    <h4
-                      onClick={() => onOpenAnnouncementDetail(ann)}
-                      className="text-base font-bold text-slate-900 hover:text-blue-900 cursor-pointer transition-colors leading-snug line-clamp-2"
-                    >
-                      {ann.title}
-                    </h4>
-
-                    <div className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
-                      <AutoLinkedText text={ann.content} />
-                    </div>
-                  </div>
-
-                  <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2">
+                {publicOnlineOlympiads.length > 6 && (
+                  <div className="flex justify-center pt-1">
                     <button
                       type="button"
-                      onClick={() => onOpenAnnouncementDetail(ann)}
-                      className="px-3.5 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer"
+                      onClick={() => setShowAllOlympiads(prev => !prev)}
+                      className="px-4 py-2 text-xs font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-slate-200 rounded-xl transition-colors cursor-pointer"
                     >
-                      Batafsil o‘qish
+                      {showAllOlympiads
+                        ? 'Kamroq ko‘rsatish'
+                        : `Barcha olimpiadalarni ko‘rish (${publicOnlineOlympiads.length} ta)`}
                     </button>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={e => handleCopy(e, 'announcement', ann.id, ann.title)}
-                        className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
-                          isCopied
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                            : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
-                        }`}
-                        title="E'lon havolasini nusxalash"
-                      >
-                        {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          shareToTelegram({
-                            title: ann.title,
-                            url: annShareUrl,
-                            category: `E'lon (${ann.audience || 'Umumiy'})`,
-                            details: [`📅 Sana: ${ann.date}`],
-                            extraText: ann.content ? ann.content.slice(0, 180) + '...' : '',
-                          });
-                        }}
-                        className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
-                        title="Telegramda ulashish"
-                      >
-                        <Send className="w-3 h-3 text-sky-600" />
-                        <span>Telegram</span>
-                      </button>
-                    </div>
                   </div>
-                </div>
-              );
-            })}
+                )}
+              </>
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
+                <Trophy className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold">Hozircha faol onlayn olimpiadalar yo‘q</p>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
-            <Bell className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="text-sm font-semibold">Hozircha rasmiy e'lonlar mavjud emas</p>
+        )}
+
+        {/* TAB 3: UNIVERSITY ANNOUNCEMENTS */}
+        {currentFeedTab === 'announcements' && (
+          <div className="space-y-4">
+            {visibleAnnouncements.length > 0 ? (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {visibleAnnouncements.map(ann => {
+                    const isCopied = copiedId === ann.id;
+                    const annShareUrl = getShareUrl('announcement', ann.id);
+
+                    return (
+                      <div
+                        key={ann.id}
+                        className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:border-blue-300 transition-all p-5 flex flex-col justify-between"
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                            <span className="font-bold text-amber-800">{ann.audience || 'Umumiy'}</span>
+                            <span className="font-mono tabular-nums">{ann.date}</span>
+                          </div>
+
+                          <h4
+                            onClick={() => onOpenAnnouncementDetail(ann)}
+                            className="text-base font-bold text-slate-900 hover:text-blue-900 cursor-pointer transition-colors leading-snug line-clamp-2"
+                          >
+                            {ann.title}
+                          </h4>
+
+                          <div className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
+                            <AutoLinkedText text={ann.content} />
+                          </div>
+                        </div>
+
+                        <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onOpenAnnouncementDetail(ann)}
+                            className="px-3.5 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Batafsil o‘qish
+                          </button>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={e => handleCopy(e, 'announcement', ann.id, ann.title)}
+                              className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
+                                isCopied
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                  : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
+                              }`}
+                              title="E'lon havolasini nusxalash"
+                            >
+                              {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                shareToTelegram({
+                                  title: ann.title,
+                                  url: annShareUrl,
+                                  category: `E'lon (${ann.audience || 'Umumiy'})`,
+                                  details: [`📅 Sana: ${ann.date}`],
+                                  extraText: ann.content ? ann.content.slice(0, 180) + '...' : '',
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Telegramda ulashish"
+                            >
+                              <Send className="w-3 h-3 text-sky-600" />
+                              <span>Telegram</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {announcements.length > 6 && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllAnnouncements(prev => !prev)}
+                      className="px-4 py-2 text-xs font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-slate-200 rounded-xl transition-colors cursor-pointer"
+                    >
+                      {showAllAnnouncements
+                        ? 'Kamroq ko‘rsatish'
+                        : `Barcha e'lonlarni ko‘rish (${announcements.length} ta)`}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
+                <Bell className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold">Hozircha rasmiy e'lonlar mavjud emas</p>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1581,177 +1677,6 @@ export const PublicLandingPage: React.FC<Props> = ({
       </section>
       )}
 
-      {/* ========================================================================= */}
-      {/* 7. UMUMIY YUTUQLAR SECTION */}
-      {/* ========================================================================= */}
-      {isHomeTab && achievements.length > 0 && (
-        <section id="yutuqlar" className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-600" />
-                <span className="text-xs font-bold text-rose-700 uppercase tracking-wider">
-                  Muvaffaqiyatlar
-                </span>
-              </div>
-              <h3 className="text-xl sm:text-2xl font-bold text-slate-900">
-                Talabalar yutuqlari va e'tiroflar
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                Respublika va xalqaro olimpiadalar, tanlovlar, ilmiy stipendiyalar
-              </p>
-            </div>
-
-            {/* Category Filter */}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-              {['all', 'Olimpiada', 'Tanlov', 'Stipendiya', 'Konferensiya'].map(cat => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setAchievementCategory(cat)}
-                  className={`px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
-                    achievementCategory === cat
-                      ? 'bg-rose-50 text-rose-800 border-rose-200 font-bold'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {cat === 'all' ? 'Barchasi' : cat}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {publicAchievements.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {publicAchievements.slice(0, 6).map(ach => (
-                <div
-                  key={ach.id}
-                  className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
-                        {ach.category}
-                      </span>
-                      <span className="text-xs text-slate-400 font-mono">{ach.date}</span>
-                    </div>
-
-                    <h4 className="text-sm sm:text-base font-bold text-slate-900 leading-snug line-clamp-2">
-                      {ach.title}
-                    </h4>
-
-                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                      {ach.description}
-                    </p>
-
-                    <div className="text-xs text-slate-500 pt-1">
-                      Talaba: <strong className="text-slate-800 font-semibold">{ach.studentName}</strong>
-                    </div>
-                  </div>
-
-                  <div className="pt-3 mt-3 border-t border-slate-100 flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                      <CheckCircle2 className="w-3 h-3" />
-                      <span>Tasdiqlangan</span>
-                    </span>
-                    {ach.fileUrl && (
-                      <span className="text-[11px] text-blue-800 font-semibold flex items-center gap-1">
-                        <Award className="w-3.5 h-3.5" />
-                        <span>Hujjat ilova qilingan</span>
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500">
-              <Award className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-              <p className="text-sm font-semibold">Ushbu toifada yutuqlar topilmadi</p>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* PUBLIC POLLS (Rendered only if active public polls exist) */}
-      {isHomeTab && (
-        <section id="sorovnomalar" className="scroll-mt-20">
-          <PollsSection
-            currentUser={currentUser}
-            polls={polls}
-            isPublicContext={true}
-            onNotify={onNotify}
-          />
-        </section>
-      )}
-
-      {/* ========================================================================= */}
-      {/* 8. PLATFORMA HAQIDA / UNIVERSITY HIGHLIGHTS */}
-      {/* ========================================================================= */}
-      {isHomeTab && (
-      <section id="haqida" className="space-y-6">
-        <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-bold text-blue-900 uppercase tracking-wider block">
-              Raqamli ekotizim
-            </span>
-            <h3 className="text-xl sm:text-2xl font-bold text-slate-900">
-              Platformaning asosiy imkoniyatlari
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={e => handleCopy(e, 'section', 'haqida', 'Platforma haqida bo‘limi')}
-            className="p-1.5 text-slate-400 hover:text-blue-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-            title="Bo‘lim havolasini nusxalash"
-          >
-            <Share2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-2.5">
-            <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-900 flex items-center justify-center">
-              <GraduationCap className="w-5 h-5" />
-            </div>
-            <h4 className="text-sm font-bold text-slate-900">Iqtidorli talabalar reyestri</h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              18 ta yo‘nalish bo‘yicha talabalar faoliyatini tizimli qayd etish, kurslar va guruhlar bo‘yicha tahlil qilish.
-            </p>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-2.5">
-            <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-900 flex items-center justify-center">
-              <Users className="w-5 h-5" />
-            </div>
-            <h4 className="text-sm font-bold text-slate-900">Ilmiy ustoz-shogird tizimi</h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Kafedra ilmiy rahbarlari va talabalar o‘rtasidagi hamkorlik, loyihalarni onlayn taqrizlash va tasdiqlash.
-            </p>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
-              <Rocket className="w-5 h-5" />
-            </div>
-            <h4 className="text-sm font-bold text-slate-900">Startap va innovatsiyalar</h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Kimyo-texnologiya, biotexnologiya va qishloq xo‘jaligi yo‘nalishlaridagi innovatsion loyihalarni qo‘llab-quvvatlash.
-            </p>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-2.5">
-            <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-800 flex items-center justify-center">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <h4 className="text-sm font-bold text-slate-900">Elektron verifikatsiya</h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              A4 Landscape formatdagi davlat andazasiga mos diplom va sertifikatlar, QR-kodli elektron tasdiqlash tizimi.
-            </p>
-          </div>
-        </div>
-      </section>
-      )}
     </div>
   );
 };

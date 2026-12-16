@@ -10,6 +10,7 @@ import {
   X,
   Clock,
   Users,
+  Share2,
 } from 'lucide-react';
 import { EmptyState } from '../EmptyState';
 import { hasPermission } from '../../lib/permissions';
@@ -25,6 +26,7 @@ interface PollsSectionProps {
   currentUser: UserAccount | null;
   polls: PollItem[];
   isPublicContext?: boolean;
+  onShareSection?: (e: React.MouseEvent) => void;
   onNotify?: (type: 'success' | 'error' | 'info', msg: string) => void;
   onConfirmModal?: (options: {
     title: string;
@@ -52,6 +54,7 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
   currentUser,
   polls = [],
   isPublicContext = false,
+  onShareSection,
   onNotify,
   onConfirmModal,
 }) => {
@@ -63,13 +66,16 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
   const voterKey = currentUser?.id || getPublicVoterKey();
 
   const [selectedChoices, setSelectedChoices] = useState<Record<string, string[]>>({});
+  const [optimisticPolls, setOptimisticPolls] = useState<Record<string, PollItem>>({});
   const [votingPollId, setVotingPollId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'closed'>('all');
+  const [showAllPublicPolls, setShowAllPublicPolls] = useState(false);
 
   // Create Poll Modal
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [targetAudience, setTargetAudience] = useState<PollItem['targetAudience']>('Barchaga');
+  const [targetAudience, setTargetAudience] = useState<PollItem['targetAudience']>('Ommaviy');
   const [allowMultiple, setAllowMultiple] = useState(false);
   const [closesAt, setClosesAt] = useState('');
   const [optionTexts, setOptionTexts] = useState<string[]>(['', '']);
@@ -79,8 +85,16 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
     const role = currentUser?.role;
     return polls
       .filter(p => !p.isDeleted)
+      .map(p => {
+        const opt = optimisticPolls[p.id];
+        if (!opt) return p;
+        return (opt.totalVotes || 0) >= (p.totalVotes || 0) ? opt : p;
+      })
       .filter(p => {
-        if (isPublicContext) return p.targetAudience === 'Ommaviy' && p.status === 'Faol';
+        if (isPublicContext) {
+          const isExpired = Boolean(p.closesAt && Date.parse(p.closesAt) < Date.now());
+          return p.targetAudience === 'Ommaviy' && p.status === 'Faol' && !isExpired;
+        }
         if (isAdmin) return true;
         if (role === 'student') {
           return p.targetAudience === 'Barchaga' || p.targetAudience === 'Talabalar' || p.targetAudience === 'Ommaviy';
@@ -89,8 +103,17 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
           return p.targetAudience === 'Barchaga' || p.targetAudience === 'Ilmiy rahbarlar' || p.targetAudience === 'Ommaviy';
         }
         return p.targetAudience === 'Ommaviy';
+      })
+      .filter(p => {
+        if (isPublicContext || statusFilter === 'all') return true;
+        const isExpired = Boolean(p.closesAt && Date.parse(p.closesAt) < Date.now());
+        const isClosed = p.status !== 'Faol' || isExpired;
+        return statusFilter === 'active' ? !isClosed : isClosed;
       });
-  }, [polls, isPublicContext, isAdmin, currentUser?.role]);
+  }, [polls, optimisticPolls, isPublicContext, isAdmin, currentUser?.role, statusFilter]);
+
+  const displayedPolls =
+    isPublicContext && !showAllPublicPolls ? visiblePolls.slice(0, 4) : visiblePolls;
 
   const handleToggleChoice = (poll: PollItem, optId: string) => {
     setSelectedChoices(prev => {
@@ -114,7 +137,8 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
 
     setVotingPollId(poll.id);
     try {
-      await castPollVote(poll.id, voterKey, chosen);
+      const updated = await castPollVote(poll.id, voterKey, chosen);
+      setOptimisticPolls(prev => ({ ...prev, [poll.id]: updated }));
       try {
         localStorage.setItem(`poll_voted_${poll.id}`, JSON.stringify(chosen));
       } catch {}
@@ -182,7 +206,7 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
         { status: nextStatus },
         { id: currentUser.id, fullName: currentUser.fullName, role: currentUser.role }
       );
-      onNotify('info', `So‘rovnoma «${nextStatus}» holatiga o‘tkazildi.`);
+      onNotify?.('info', `So‘rovnoma «${nextStatus}» holatiga o‘tkazildi.`);
     } catch (err: any) {
       onNotify?.('error', err?.message || 'Holatni o‘zgartirishda xatolik.');
     }
@@ -216,46 +240,144 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
     }
   };
 
-  if (isPublicContext && visiblePolls.length === 0) {
-    return null;
-  }
+  const isSingleFeaturedPublic = isPublicContext && displayedPolls.length === 1;
 
   return (
     <div className="space-y-5">
-      {!isPublicContext && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Public Homepage Section Header */}
+      {isPublicContext ? (
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 pb-4">
+          <div>
+            <span className="text-xs font-bold text-blue-900 uppercase tracking-wider block mb-1">
+              Jamoatchilik fikri
+            </span>
+            <h3 className="text-xl sm:text-2xl font-bold text-slate-900">
+              So‘rovnomalar
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              {visiblePolls.length > 0
+                ? `Ochiq ovoz berish va natijalarni real vaqtda kuzatish (${visiblePolls.length} ta faol)`
+                : 'Ochiq jamoatchilik so‘rovnomalari va tezkor ovoz berish'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Yangi so‘rovnoma</span>
+              </button>
+            )}
+            {onShareSection && (
+              <button
+                type="button"
+                onClick={onShareSection}
+                className="p-2 text-slate-500 hover:text-blue-900 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors cursor-pointer"
+                title="So‘rovnomalar bo‘limi havolasini nusxalash"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Dashboard Header & Filter Bar */
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900">So‘rovnomalar va Ovoz berish</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Institut tadbirlari, loyihalar va ijtimoiy qarorlar yuzasidan tezkor ovoz berish tizimi.
             </p>
           </div>
-          {canCreate && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Yangi so‘rovnoma</span>
-            </button>
-          )}
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
+              {(
+                [
+                  { id: 'all', label: 'Barchasi' },
+                  { id: 'active', label: 'Faol' },
+                  { id: 'closed', label: 'Yakunlangan' },
+                ] as const
+              ).map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    statusFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Yangi so‘rovnoma</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {visiblePolls.length === 0 ? (
-        <EmptyState
-          title="Hozircha so‘rovnomalar yo‘q"
-          description={
-            canCreate
-              ? 'Birinchi so‘rovnomani yaratish uchun yuqoridagi «Yangi so‘rovnoma» tugmasini bosing.'
-              : 'Hozirda faol ovoz berish jarayonlari mavjud emas.'
-          }
-          action={canCreate ? { label: 'Yangi so‘rovnoma yaratish', onClick: () => setCreateOpen(true) } : undefined}
-        />
+      {displayedPolls.length === 0 ? (
+        isPublicContext ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-900 flex items-center justify-center shrink-0">
+                <Vote className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Hozircha faol ommaviy so‘rovnoma yo‘q
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Admin panelidan «Ommaviy» auditoriyali so‘rovnoma yaratilganda bu yerda avtomatik ko‘rinadi.
+                </p>
+              </div>
+            </div>
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Birinchi so‘rovnomani yaratish</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <EmptyState
+            title="Hozircha so‘rovnomalar yo‘q"
+            description={
+              canCreate
+                ? 'Birinchi so‘rovnomani yaratish uchun yuqoridagi «Yangi so‘rovnoma» tugmasini bosing.'
+                : 'Hozirda ushbu toifada ovoz berish jarayonlari mavjud emas.'
+            }
+            action={canCreate ? { label: 'Yangi so‘rovnoma yaratish', onClick: () => setCreateOpen(true) } : undefined}
+          />
+        )
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {visiblePolls.map(poll => {
+        <div
+          className={
+            isSingleFeaturedPublic
+              ? 'grid grid-cols-1 gap-4'
+              : 'grid grid-cols-1 lg:grid-cols-2 gap-4'
+          }
+        >
+          {displayedPolls.map(poll => {
             const myServerVote = poll.voterVotes?.[voterKey];
             let myLocalVote: string[] | null = null;
             try {
@@ -272,14 +394,23 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
               poll.totalVotes || 0,
               (poll.options || []).reduce((acc, o) => acc + (Number(o.votes) || 0), 0)
             );
+            const maxVotes = Math.max(
+              0,
+              ...(poll.options || []).map(o => Number(o.votes) || 0)
+            );
             const draftSelection = selectedChoices[poll.id] || [];
 
             return (
               <div
                 key={poll.id}
-                className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4"
+                className={`bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 ${
+                  isSingleFeaturedPublic
+                    ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                    : 'flex flex-col justify-between gap-4'
+                }`}
               >
-                <div className="space-y-3">
+                {/* Poll Question & Metadata */}
+                <div className={isSingleFeaturedPublic ? 'lg:col-span-5 space-y-3' : 'space-y-3'}>
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className={isClosed ? 'font-semibold text-slate-500' : 'font-bold text-emerald-700'}>
@@ -294,37 +425,95 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
                         </>
                       )}
                     </div>
-                    <span className="inline-flex items-center gap-1 tabular-nums">
+                    <span className="inline-flex items-center gap-1 tabular-nums shrink-0 font-semibold text-slate-700">
                       <Users className="w-3.5 h-3.5 text-slate-400" />
                       <span>{totalVotes} ovoz</span>
                     </span>
                   </div>
 
                   <div>
-                    <h3 className="text-base font-bold text-slate-900 leading-snug">{poll.title}</h3>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                      {poll.title}
+                    </h3>
                     {poll.description && (
-                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">{poll.description}</p>
+                      <p className="text-xs sm:text-sm text-slate-600 mt-1.5 leading-relaxed">
+                        {poll.description}
+                      </p>
                     )}
                   </div>
 
-                  {/* Options List */}
-                  <div className="space-y-2 pt-1">
+                  <div className="text-[11px] text-slate-500 tabular-nums flex flex-wrap items-center gap-3 pt-1">
+                    {poll.closesAt && (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-slate-400" />
+                        <span>Muddat: {new Date(poll.closesAt).toLocaleDateString('uz-UZ')}</span>
+                      </span>
+                    )}
+                    {hasVoted && (
+                      <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Siz ovoz bergansiz</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {isAdmin && !isPublicContext && (
+                    <div className="flex items-center gap-1.5 pt-2">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePollStatus(poll)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer whitespace-nowrap"
+                          title={poll.status === 'Faol' ? 'Yakunlash' : 'Qayta ochish'}
+                        >
+                          {poll.status === 'Faol' ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                          <span>{poll.status === 'Faol' ? 'Yopish' : 'Ochish'}</span>
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePoll(poll)}
+                          className="p-2 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl border border-slate-200 cursor-pointer"
+                          title="O‘chirish"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Options List & Submit Action */}
+                <div className={isSingleFeaturedPublic ? 'lg:col-span-7 space-y-3' : 'space-y-3'}>
+                  <div className="space-y-2">
                     {poll.options.map(opt => {
                       const optVotes = Number(opt.votes) || 0;
                       const percent = totalVotes > 0 ? Math.round((optVotes / totalVotes) * 100) : 0;
                       const isPicked = draftSelection.includes(opt.id);
                       const wasMyVote = votedOptionSet.has(opt.id);
+                      const isLeading = maxVotes > 0 && optVotes === maxVotes;
 
                       if (showResults && (hasVoted || isClosed)) {
                         return (
                           <div
                             key={opt.id}
                             className={`relative overflow-hidden rounded-xl border p-3 text-xs ${
-                              wasMyVote ? 'border-blue-900 bg-blue-50/30' : 'border-slate-200 bg-slate-50/40'
+                              wasMyVote
+                                ? 'border-blue-900 bg-blue-50/30'
+                                : isLeading
+                                ? 'border-emerald-300 bg-emerald-50/20'
+                                : 'border-slate-200 bg-slate-50/40'
                             }`}
                           >
                             <div
-                              className="absolute inset-y-0 left-0 bg-blue-100/70 transition-all duration-300"
+                              className={`absolute inset-y-0 left-0 transition-all duration-300 ${
+                                wasMyVote
+                                  ? 'bg-blue-100/80'
+                                  : isLeading
+                                  ? 'bg-emerald-100/70'
+                                  : 'bg-slate-200/60'
+                              }`}
                               style={{ width: `${percent}%` }}
                             />
                             <div className="relative flex items-center justify-between gap-3">
@@ -333,7 +522,7 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
                                 <span>{opt.label}</span>
                               </span>
                               <span className="font-bold text-slate-800 tabular-nums shrink-0">
-                                {percent}% ({optVotes})
+                                {percent}% · {optVotes}
                               </span>
                             </div>
                           </div>
@@ -364,36 +553,26 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
                           </div>
                           {isAdmin && (
                             <span className="text-[11px] font-normal text-slate-400 tabular-nums shrink-0">
-                              {percent}% ({optVotes})
+                              {percent}% · {optVotes}
                             </span>
                           )}
                         </button>
                       );
                     })}
                   </div>
-                </div>
 
-                {/* Footer Controls */}
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap text-xs">
-                  <div className="text-[11px] text-slate-400 tabular-nums flex items-center gap-1.5">
-                    {poll.closesAt && (
-                      <>
-                        <Clock className="w-3 h-3" />
-                        <span>Muddat: {new Date(poll.closesAt).toLocaleDateString('uz-UZ')}</span>
-                      </>
-                    )}
-                    {hasVoted && (
-                      <span className="text-emerald-700 font-semibold">Siz ovoz bergansiz</span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {!hasVoted && !isClosed && (
+                  {!hasVoted && !isClosed && (
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <span className="text-[11px] text-slate-400">
+                        {draftSelection.length === 0
+                          ? 'Davom etish uchun variantni tanlang'
+                          : `${draftSelection.length} ta variant tanlandi`}
+                      </span>
                       <button
                         type="button"
                         disabled={votingPollId === poll.id || draftSelection.length === 0}
                         onClick={() => handleVote(poll)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-900 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-900 hover:bg-blue-800 disabled:opacity-45 text-white text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                       >
                         {votingPollId === poll.id ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -402,38 +581,26 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
                         )}
                         <span>Ovoz berish</span>
                       </button>
-                    )}
-
-                    {isAdmin && !isPublicContext && (
-                      <>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => handleTogglePollStatus(poll)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                            title={poll.status === 'Faol' ? 'Yakunlash' : 'Qayta ochish'}
-                          >
-                            {poll.status === 'Faol' ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                            <span>{poll.status === 'Faol' ? 'Yopish' : 'Ochish'}</span>
-                          </button>
-                        )}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePoll(poll)}
-                            className="p-2 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl border border-slate-200 cursor-pointer"
-                            title="O‘chirish"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {isPublicContext && visiblePolls.length > 4 && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={() => setShowAllPublicPolls(prev => !prev)}
+            className="px-4 py-2 text-xs font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-slate-200 rounded-xl transition-colors cursor-pointer"
+          >
+            {showAllPublicPolls
+              ? 'Kamroq ko‘rsatish'
+              : `Barcha so‘rovnomalarni ko‘rish (${visiblePolls.length} ta)`}
+          </button>
         </div>
       )}
 

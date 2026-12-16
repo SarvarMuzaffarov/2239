@@ -11,6 +11,7 @@ import { PublicOlympiadModal } from './components/PublicOlympiadModal';
 import { NotificationToast } from './components/NotificationToast';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PdfViewerModal } from './components/PdfViewerModal';
+import { SiteFooter } from './components/SiteFooter';
 
 // Code-splitting via React.lazy for heavy dashboards and modals
 const StudentDashboard = React.lazy(() =>
@@ -73,6 +74,9 @@ import {
   subscribeScholarshipApplications,
   subscribePolls,
   syncPublicFeedFromServer,
+  subscribeSiteFooterSettings,
+  subscribeLocalSiteFooter,
+  getCachedSiteFooterSettings,
   enrollInClub,
   unenrollFromClub,
   type SubscriptionScope,
@@ -101,6 +105,7 @@ import type {
   ScholarshipProgram,
   ScholarshipApplication,
   PollItem,
+  SiteFooterSettings,
 } from './types';
 
 export default function App() {
@@ -126,6 +131,7 @@ export default function App() {
   const [scholarships, setScholarships] = useState<ScholarshipProgram[]>(() => offlineStore.get('scholarships').filter(s => !s.isDeleted));
   const [scholarshipApplications, setScholarshipApplications] = useState<ScholarshipApplication[]>([]);
   const [polls, setPolls] = useState<PollItem[]>(() => offlineStore.get('polls').filter(p => !p.isDeleted));
+  const [siteFooter, setSiteFooter] = useState<SiteFooterSettings>(() => getCachedSiteFooterSettings());
   const [qrDeepLinkState, setQrDeepLinkState] = useState<{ event: EventItem; studentId?: string } | null>(null);
 
   // Notifications & Modals
@@ -140,6 +146,7 @@ export default function App() {
   const [dashboardInitialTab, setDashboardInitialTab] = useState<string | null>(null);
   const [selectedDirection, setSelectedDirection] = useState<string | null>(null);
   const [publicSectionMode, setPublicSectionMode] = useState<'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar'>('home');
+  const [publicFeedTab, setPublicFeedTab] = useState<'events' | 'olympiads' | 'announcements'>('events');
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authInitialTab, setAuthInitialTab] = useState<'login' | 'register'>('login');
   const [selectedPublicEvent, setSelectedPublicEvent] = useState<EventItem | null>(null);
@@ -556,16 +563,10 @@ export default function App() {
         'club': 'togaraklar',
         'jadval': 'togaraklar',
         'fan-togaraklari': 'togaraklar',
-        'yutuqlar': 'yutuqlar',
-        'achievements': 'yutuqlar',
         'faol-talabalar': 'faol-talabalar',
         'top-students': 'faol-talabalar',
-        'sorovnomalar': 'sorovnomalar',
-        'polls': 'sorovnomalar',
         'statistika': 'statistika',
         'stats': 'statistika',
-        'haqida': 'haqida',
-        'about': 'haqida',
       };
 
       const sectionQuery = searchParams.get('section') || searchParams.get('tab') || searchParams.get('bolim');
@@ -585,8 +586,16 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         } else {
           setPublicSectionMode('home');
+          if (targetSectionId === 'tadbirlar') setPublicFeedTab('events');
+          if (targetSectionId === 'olimpiadalar') setPublicFeedTab('olympiads');
+          if (targetSectionId === 'elonlar') setPublicFeedTab('announcements');
+
+          const scrollTarget =
+            targetSectionId === 'olimpiadalar' || targetSectionId === 'elonlar'
+              ? 'tadbirlar'
+              : targetSectionId;
           setTimeout(() => {
-            const el = document.getElementById(targetSectionId);
+            const el = document.getElementById(scrollTarget);
             if (el) {
               el.scrollIntoView({ behavior: 'smooth' });
             }
@@ -739,6 +748,7 @@ export default function App() {
       active.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
       setScholarships(active);
     });
+    const unsubFooterLocal = subscribeLocalSiteFooter(setSiteFooter);
 
     let fallbackUnsubs: Array<() => void> = [];
     let cancelled = false;
@@ -774,6 +784,9 @@ export default function App() {
       if (res.featuredStudents && res.featuredStudents.length > 0) {
         applyFeaturedAssignments(res.featuredStudents);
       }
+      if (res.siteFooter) {
+        setSiteFooter(res.siteFooter);
+      }
       // Fall back to cooldown-gated Firestore reads ONLY if the /api/public-feed endpoint itself failed (not on quota limit)
       if (!res.ok && !res.quotaLimited) {
         fallbackUnsubs = [
@@ -784,6 +797,7 @@ export default function App() {
           subscribePolls(items => setPolls(items.filter(p => !p.isDeleted))),
           subscribeScholarships(items => setScholarships(items.filter(s => !s.isDeleted))),
           subscribeFeaturedStudents(applyFeaturedAssignments),
+          subscribeSiteFooterSettings(setSiteFooter),
         ];
       }
     });
@@ -796,6 +810,7 @@ export default function App() {
       unsubOlyLocal();
       unsubPollsLocal();
       unsubScholarshipsLocal();
+      unsubFooterLocal();
       for (const u of fallbackUnsubs) u();
     };
   }, []);
@@ -1351,8 +1366,14 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else {
             setPublicSectionMode('home');
+            if (sectionId === 'tadbirlar') setPublicFeedTab('events');
+            if (sectionId === 'olimpiadalar') setPublicFeedTab('olympiads');
+            if (sectionId === 'elonlar') setPublicFeedTab('announcements');
+
+            const scrollTarget =
+              sectionId === 'olimpiadalar' || sectionId === 'elonlar' ? 'tadbirlar' : sectionId;
             setTimeout(() => {
-              const el = document.getElementById(sectionId);
+              const el = document.getElementById(scrollTarget);
               if (el) el.scrollIntoView({ behavior: 'smooth' });
             }, 60);
           }
@@ -1410,6 +1431,8 @@ export default function App() {
                   setPublicSectionMode(tab);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
+                activeFeedTab={publicFeedTab}
+                onChangeFeedTab={setPublicFeedTab}
                 onOpenOlympiadDetail={handleOpenPublicOlympiad}
                 onOpenOnlineOlympiads={() => {
                   if (currentUser) {
@@ -1570,6 +1593,8 @@ export default function App() {
                 focusedOlympiadId={focusedOlympiadId}
                 onClearFocusedOlympiad={() => setFocusedOlympiadId(null)}
                 auditLogs={auditLogs}
+                siteFooter={siteFooter}
+                onSiteFooterSaved={setSiteFooter}
                 onNotify={notify}
                 onRefreshUsers={() => setAllUsers(offlineStore.get('users'))}
                 onOpenEventParticipants={ev => setSelectedEventForParticipants(ev)}
@@ -1601,6 +1626,38 @@ export default function App() {
           </React.Suspense>
         )}
       </main>
+
+      {!isAuthLoading && (currentView === 'public' || !currentUser) && (
+        <SiteFooter
+          settings={siteFooter}
+          isSuperAdmin={currentUser?.role === 'superAdmin'}
+          onOpenSettings={() => {
+            setDashboardInitialTab('site_settings');
+            setCurrentView('dashboard');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOpenVerifyModal={() => setVerifyModalOpen(true)}
+          onNavigateSection={sectionId => {
+            setSelectedDirection(null);
+            if (sectionId === 'yonalishlar' || sectionId === 'togaraklar') {
+              setPublicSectionMode(sectionId);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+              setPublicSectionMode('home');
+              if (sectionId === 'tadbirlar') setPublicFeedTab('events');
+              if (sectionId === 'olimpiadalar') setPublicFeedTab('olympiads');
+              if (sectionId === 'elonlar') setPublicFeedTab('announcements');
+
+              const scrollTarget =
+                sectionId === 'olimpiadalar' || sectionId === 'elonlar' ? 'tadbirlar' : sectionId;
+              setTimeout(() => {
+                const el = document.getElementById(scrollTarget);
+                if (el) el.scrollIntoView({ behavior: 'smooth' });
+              }, 80);
+            }
+          }}
+        />
+      )}
 
       {/* Floating Iqtidor AI Chat Button (Bottom Right) */}
       <AIChatFloatingButton onClick={() => setIsAiChatOpen(true)} />

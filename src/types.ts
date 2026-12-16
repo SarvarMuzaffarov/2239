@@ -632,4 +632,24 @@ export interface PollItem {
   deletedBy?: string;
 }
 
-
+export interface SiteFooterSettings {
+  id?: string;
+  organizationName: string;
+  departmentName?: string;
+  platformDescription?: string;
+  authorName: string;
+  authorTitle: string;
+  authorBio?: string;
+  authorPhotoUrl?: string;
+  showAuthorCard?: boolean;
+  phone?: string;
+  telegramUrl?: string;
+  email?: string;
+  websiteUrl?: string;
+  address?: string;
+  workHours?: string;
+  copyrightText?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  updatedById?: string;
+}

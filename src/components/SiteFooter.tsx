@@ -1,0 +1,348 @@
+import React, { useState, useEffect } from 'react';
+import {
+  GraduationCap,
+  Phone,
+  Send,
+  Mail,
+  MapPin,
+  Clock,
+  Globe,
+  Settings,
+  ShieldCheck,
+  ExternalLink,
+  User,
+} from 'lucide-react';
+import type { SiteFooterSettings } from '../types';
+import { DEFAULT_SITE_FOOTER_SETTINGS } from '../services/firestoreService';
+
+interface Props {
+  settings?: SiteFooterSettings | null;
+  isSuperAdmin?: boolean;
+  onOpenSettings?: () => void;
+  onNavigateSection?: (sectionId: string) => void;
+  onOpenVerifyModal?: () => void;
+  isPreview?: boolean;
+}
+
+export function formatTelegramHref(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val;
+  if (/^t\.me\//i.test(val)) return `https://${val}`;
+  return `https://t.me/${val.replace(/^@+/, '')}`;
+}
+
+export function formatTelegramLabel(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  const match = val.match(/(?:https?:\/\/)?t\.me\/([^/?#]+)/i);
+  if (match?.[1]) return `@${match[1]}`;
+  return val.startsWith('@') ? val : `@${val}`;
+}
+
+export function formatWebsiteHref(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val;
+  return `https://${val}`;
+}
+
+export const SiteFooter: React.FC<Props> = ({
+  settings,
+  isSuperAdmin = false,
+  onOpenSettings,
+  onNavigateSection,
+  onOpenVerifyModal,
+  isPreview = false,
+}) => {
+  const data: SiteFooterSettings = {
+    ...DEFAULT_SITE_FOOTER_SETTINGS,
+    ...(settings || {}),
+  };
+
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [data.authorPhotoUrl]);
+
+  const telegramHref = formatTelegramHref(data.telegramUrl);
+  const telegramLabel = formatTelegramLabel(data.telegramUrl);
+  const websiteHref = formatWebsiteHref(data.websiteUrl);
+  const phoneHref = data.phone ? `tel:${data.phone.replace(/[^\d+]/g, '')}` : '';
+
+  const authorInitials = (data.authorName || data.organizationName || 'IT')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(w => w.charAt(0).toUpperCase())
+    .join('');
+
+  const showAuthor = data.showAuthorCard !== false;
+
+  return (
+    <footer
+      id={isPreview ? undefined : 'sayt-haqida-aloqa'}
+      className={
+        isPreview
+          ? 'bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs'
+          : 'bg-white border-t border-slate-200 mt-12'
+      }
+    >
+      <div className={isPreview ? 'p-6 sm:p-8' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12'}>
+        <div
+          className={`grid grid-cols-1 gap-8 ${
+            showAuthor ? 'md:grid-cols-2 lg:grid-cols-12' : 'md:grid-cols-2 lg:grid-cols-8'
+          }`}
+        >
+          {/* COLUMN 1: ORGANIZATION & PLATFORM */}
+          <div className={showAuthor ? 'lg:col-span-4 space-y-4' : 'lg:col-span-4 space-y-4'}>
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-900 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <GraduationCap className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 leading-snug">
+                  {data.organizationName}
+                </h4>
+                {data.departmentName && (
+                  <p className="text-xs font-medium text-blue-900 mt-0.5 leading-snug">
+                    {data.departmentName}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {data.platformDescription && (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {data.platformDescription}
+              </p>
+            )}
+
+            {!isPreview && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs font-semibold text-slate-600">
+                {onNavigateSection && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection('tadbirlar')}
+                      className="hover:text-blue-900 transition-colors cursor-pointer"
+                    >
+                      Tadbirlar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection('togaraklar')}
+                      className="hover:text-blue-900 transition-colors cursor-pointer"
+                    >
+                      To‘garaklar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection('yonalishlar')}
+                      className="hover:text-blue-900 transition-colors cursor-pointer"
+                    >
+                      Yo‘nalishlar
+                    </button>
+                  </>
+                )}
+                {onOpenVerifyModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenVerifyModal}
+                    className="inline-flex items-center gap-1 text-blue-900 hover:underline cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Sertifikat tekshirish</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* COLUMN 2: CONTACT DETAILS */}
+          <div className={showAuthor ? 'lg:col-span-3 space-y-3.5' : 'lg:col-span-4 space-y-3.5'}>
+            <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+              Aloqa ma’lumotlari
+            </h5>
+
+            <div className="space-y-2.5 text-xs text-slate-600">
+              {data.phone && (
+                <a
+                  href={phoneHref}
+                  className="flex items-center gap-2.5 text-slate-700 hover:text-blue-900 transition-colors group"
+                >
+                  <span className="w-7 h-7 rounded-lg bg-slate-100 group-hover:bg-blue-50 text-slate-600 group-hover:text-blue-900 flex items-center justify-center shrink-0 transition-colors">
+                    <Phone className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="font-semibold tabular-nums">{data.phone}</span>
+                </a>
+              )}
+
+              {telegramHref && (
+                <a
+                  href={telegramHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2.5 text-slate-700 hover:text-sky-700 transition-colors group"
+                >
+                  <span className="w-7 h-7 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+                    <Send className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="font-semibold">{telegramLabel}</span>
+                  <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-sky-600" />
+                </a>
+              )}
+
+              {data.email && (
+                <a
+                  href={`mailto:${data.email}`}
+                  className="flex items-center gap-2.5 text-slate-700 hover:text-blue-900 transition-colors group"
+                >
+                  <span className="w-7 h-7 rounded-lg bg-slate-100 group-hover:bg-blue-50 text-slate-600 group-hover:text-blue-900 flex items-center justify-center shrink-0 transition-colors">
+                    <Mail className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="truncate">{data.email}</span>
+                </a>
+              )}
+
+              {websiteHref && (
+                <a
+                  href={websiteHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2.5 text-slate-700 hover:text-blue-900 transition-colors group"
+                >
+                  <span className="w-7 h-7 rounded-lg bg-slate-100 group-hover:bg-blue-50 text-slate-600 group-hover:text-blue-900 flex items-center justify-center shrink-0 transition-colors">
+                    <Globe className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="truncate">{data.websiteUrl}</span>
+                  <ExternalLink className="w-3 h-3 text-slate-400" />
+                </a>
+              )}
+
+              {data.address && (
+                <div className="flex items-start gap-2.5 text-slate-600">
+                  <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                    <MapPin className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="pt-1 leading-snug">{data.address}</span>
+                </div>
+              )}
+
+              {data.workHours && (
+                <div className="flex items-center gap-2.5 text-slate-600">
+                  <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                    <Clock className="w-3.5 h-3.5" />
+                  </span>
+                  <span>{data.workHours}</span>
+                </div>
+              )}
+
+              {!data.phone && !telegramHref && !data.email && !websiteHref && !data.address && (
+                <p className="text-slate-400 italic">Aloqa ma’lumotlari hali kiritilmagan.</p>
+              )}
+            </div>
+          </div>
+
+          {/* COLUMN 3: AUTHOR / CREATOR CARD */}
+          {showAuthor && (
+            <div className="md:col-span-2 lg:col-span-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                  Platforma muallifi
+                </h5>
+                {isSuperAdmin && onOpenSettings && !isPreview && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition-colors cursor-pointer"
+                  >
+                    <Settings className="w-3 h-3" />
+                    <span>Tahrirlash</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="p-5 sm:p-6 rounded-2xl bg-slate-50 border border-slate-200/90 shadow-2xs flex flex-col sm:flex-row items-center sm:items-center gap-5 sm:gap-6">
+                {data.authorPhotoUrl && !imgFailed ? (
+                  <img
+                    src={data.authorPhotoUrl}
+                    alt={data.authorName || 'Platforma muallifi'}
+                    onError={() => setImgFailed(true)}
+                    className="w-40 h-40 sm:w-44 sm:h-44 rounded-2xl object-cover border-2 border-white shadow-md shrink-0 bg-white"
+                  />
+                ) : (
+                  <div className="w-40 h-40 sm:w-44 sm:h-44 rounded-2xl bg-blue-900 text-white flex items-center justify-center font-bold text-4xl shrink-0 shadow-sm">
+                    {data.authorName ? authorInitials : <User className="w-16 h-16" />}
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1 w-full text-center sm:text-left space-y-1.5">
+                  <div className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                    {data.authorName || 'Muallif nomi kiritilmagan'}
+                  </div>
+                  {data.authorTitle && (
+                    <div className="text-xs sm:text-sm font-semibold text-blue-900 leading-snug">
+                      {data.authorTitle}
+                    </div>
+                  )}
+                  {data.authorBio && (
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed pt-0.5">
+                      {data.authorBio}
+                    </p>
+                  )}
+
+                  {(telegramHref || phoneHref) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2">
+                      {telegramHref && (
+                        <a
+                          href={telegramHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 rounded-xl text-xs font-semibold transition-colors shadow-2xs"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Telegram</span>
+                        </a>
+                      )}
+                      {phoneHref && (
+                        <a
+                          href={phoneHref}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-900 border border-slate-200 rounded-xl text-xs font-semibold transition-colors shadow-2xs"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>Qo‘ng‘iroq</span>
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* BOTTOM COPYRIGHT BAR */}
+        <div className="mt-8 pt-5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
+          <p>{data.copyrightText}</p>
+          <div className="flex items-center gap-3">
+            {isSuperAdmin && onOpenSettings && !showAuthor && !isPreview && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition-colors cursor-pointer"
+              >
+                <Settings className="w-3 h-3" />
+                <span>Sayt ma’lumotlarini sozlash</span>
+              </button>
+            )}
+            <span className="text-[11px] text-slate-400">
+              Iqtidorli talabalar ilmiy-innovatsion platformasi
+            </span>
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+};

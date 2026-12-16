@@ -51,6 +51,7 @@ import {
   UserPlus,
   BookOpen,
   Vote,
+  Settings,
 } from 'lucide-react';
 import { offlineStore } from '../lib/offlineStore';
 import { uploadPdfDocument } from '../lib/storage';
@@ -63,6 +64,7 @@ import { IssueCertificateModal } from './IssueCertificateModal';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import { AdminManagementView } from './admin/AdminManagementView';
 import { TrashRecoveryView } from './admin/TrashRecoveryView';
+import { SiteFooterSettingsView } from './admin/SiteFooterSettingsView';
 import { CertificateEditModal } from './admin/CertificateEditModal';
 import { RevokeCertificateModal } from './admin/RevokeCertificateModal';
 import { ResetPasswordModal } from './admin/ResetPasswordModal';
@@ -108,6 +110,7 @@ import {
   deleteLanguageCertificate,
   fetchStudentsPaginated,
   softDeleteDocument,
+  getCachedSiteFooterSettings,
 } from '../services/firestoreService';
 import {
   exportStudentsToExcel,
@@ -158,6 +161,7 @@ import type {
   ScholarshipProgram,
   ScholarshipApplication,
   PollItem,
+  SiteFooterSettings,
 } from '../types';
 
 interface Props {
@@ -194,6 +198,8 @@ interface Props {
   onOpenEventParticipants?: (event: EventItem) => void;
   onOpenStudentProfile?: (studentId: string) => void;
   onRefreshUsers?: () => void;
+  siteFooter?: SiteFooterSettings;
+  onSiteFooterSaved?: (updated: SiteFooterSettings) => void;
 }
 
 type TabType =
@@ -211,6 +217,7 @@ type TabType =
   | 'announcements'
   | 'clubs'
   | 'admins'
+  | 'site_settings'
   | 'trash'
   | 'audit';
 
@@ -242,6 +249,8 @@ export const AdminDashboard: React.FC<Props> = ({
   onOpenEventParticipants,
   onOpenStudentProfile,
   onRefreshUsers,
+  siteFooter,
+  onSiteFooterSaved,
 }) => {
   const isSuperAdmin = currentUser.role === 'superAdmin';
 
@@ -291,6 +300,7 @@ export const AdminDashboard: React.FC<Props> = ({
     { id: 'announcements' as TabType, label: "E'lonlar", icon: Bell, count: announcements.filter(a => !a.isDeleted).length, visible: canViewAnnouncements },
     { id: 'clubs' as TabType, label: "To‘garaklar", icon: BookOpen, count: clubs.length, visible: canViewClubs },
     { id: 'admins' as TabType, label: 'Adminlar va Huquqlar', icon: Shield, count: allUsers.filter(u => (u.role === 'admin' || u.role === 'superAdmin') && !u.isDeleted).length, visible: canViewAdmins },
+    { id: 'site_settings' as TabType, label: 'Sayt va Muallif', icon: Settings, count: null, visible: isSuperAdmin },
     { id: 'trash' as TabType, label: 'Chiqindilar qutisi', icon: Archive, count: trashCount > 0 ? trashCount : null, visible: canViewTrash },
     { id: 'audit' as TabType, label: 'Audit Log', icon: FileText, count: auditLogs.length, visible: canViewAudit },
   ].filter(item => item.visible), [
@@ -309,6 +319,7 @@ export const AdminDashboard: React.FC<Props> = ({
     canViewAnnouncements,
     canViewClubs,
     canViewAdmins,
+    isSuperAdmin,
     canViewTrash,
     canViewAudit,
     students,
@@ -5435,6 +5446,18 @@ export const AdminDashboard: React.FC<Props> = ({
                 ? handleDeleteClub
                 : undefined
             }
+          />
+        </div>
+      )}
+
+      {/* SITE SETTINGS & AUTHOR TAB (SUPER ADMIN ONLY) */}
+      {activeTab === 'site_settings' && isSuperAdmin && (
+        <div className="space-y-6">
+          <SiteFooterSettingsView
+            currentUser={currentUser}
+            settings={siteFooter || getCachedSiteFooterSettings()}
+            onNotify={onNotify}
+            onSaved={onSiteFooterSaved}
           />
         </div>
       )}
