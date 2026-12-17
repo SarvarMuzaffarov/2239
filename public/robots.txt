@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://talabayf.vercel.app/sitemap.xml
+Sitemap: https://iqtidorlitalabalar.uz/sitemap.xml

@@ -75,7 +75,7 @@ export const EventParticipantsModal: React.FC<EventParticipantsModalProps> = ({
   const [rejectionReasonInput, setRejectionReasonInput] = useState('');
   const [isRejectSubmitting, setIsRejectSubmitting] = useState(false);
 
-  // Real-time listener for event registrations
+  // Listener for event registrations (avoids duplicate double-query on modal open)
   useEffect(() => {
     if (!isOpen || !event?.id) {
       setRegistrations([]);
@@ -87,18 +87,12 @@ export const EventParticipantsModal: React.FC<EventParticipantsModalProps> = ({
     setCurrentPage(1);
     setSearchQuery('');
 
-    // First load fallback/current data once
-    getEventRegistrations(event.id, students).then(initial => {
-      setRegistrations(initial);
-      setIsLoading(false);
-    });
-
-    // Attach real-time listener for live updates
+    let cancelled = false;
     const unsubscribe = subscribeEventRegistrations(event.id, updatedList => {
+      if (cancelled) return;
       if (updatedList.length > 0) {
         setRegistrations(updatedList);
       } else if (event.participantIds && event.participantIds.length > 0) {
-        // If event doc has legacy participantIds
         const fallback = event.participantIds.map(sid => {
           const st = students.find(s => s.id === sid);
           return {
@@ -122,6 +116,7 @@ export const EventParticipantsModal: React.FC<EventParticipantsModalProps> = ({
     });
 
     return () => {
+      cancelled = true;
       unsubscribe();
     };
   }, [isOpen, event?.id, students]);

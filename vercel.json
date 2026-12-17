@@ -7,9 +7,25 @@
       "includeFiles": "{firebase-applet-config.json,src/data/realFirestoreSnapshot.json}"
     }
   },
+  "headers": [
+    {
+      "source": "/sitemap.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300, s-maxage=600" }
+      ]
+    },
+    {
+      "source": "/robots.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300, s-maxage=600" }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/((?!api/|robots\\.txt|sitemap\\.xml|googlea299e9744d495ac9\\.html).*)",
+      "source": "/((?!api/|assets/|robots\\.txt|sitemap\\.xml|manifest\\.json|google[a-z0-9]+\\.html|.*\\.(?:svg|png|jpg|jpeg|webp|ico|xml|txt|json|js|css)$).*)",
       "destination": "/index.html"
     }
   ]

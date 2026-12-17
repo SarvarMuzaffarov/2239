@@ -72,11 +72,13 @@ const DELTA_SYNC_PREFIX = 'iqtidor_delta_v2_';
 const COOLDOWN_SYNC_PREFIX = 'iqtidor_cool_v2_';
 const DELTA_OVERLAP_MS = 5 * 60 * 1000; // 5 minute safety overlap
 const MAX_DELTA_AGE_MS = 14 * 24 * 60 * 60 * 1000; // Periodic full resync every 14 days
-const DEFAULT_SYNC_COOLDOWN_MS = 120 * 1000; // 2 minutes cooldown between collection reads
-const CATALOG_SYNC_COOLDOWN_MS = 240 * 1000; // 4 minutes cooldown for low-churn catalogs
-const PUBLIC_FEED_CLIENT_TTL_MS = 90 * 1000; // 90s client-side dedupe for /api/public-feed
+const DEFAULT_SYNC_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes cooldown between collection reads
+const CATALOG_SYNC_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes cooldown for low-churn catalogs
+const PUBLIC_FEED_CLIENT_TTL_MS = 5 * 60 * 1000; // 5 min client-side dedupe for /api/public-feed
+const LEADERBOARD_COOLDOWN_MS = 60 * 1000; // 60s cooldown per olympiad leaderboard
 
 const inFlightCollectionSyncs = new Map<string, Promise<void>>();
+const lastLeaderboardFetchById = new Map<string, number>();
 let inFlightPublicFeedPromise: Promise<any> | null = null;
 let lastPublicFeedFetchMs = 0;
 let publicFeedBustTimer: ReturnType<typeof setTimeout> | null = null;
@@ -287,6 +289,13 @@ function subscribeDeltaCooldown<T>(opts: {
   if (!inFlightCollectionSyncs.has(syncKey)) {
     const syncPromise = (async () => {
       try {
+        // Wait briefly if /api/public-feed is currently hydrating so we don't duplicate reads on boot/login
+        if (PUBLIC_FEED_COLLECTIONS.has(opts.collectionName) && inFlightPublicFeedPromise) {
+          await inFlightPublicFeedPromise.catch(() => {});
+          if (cancelled || isWithinCooldown(opts.collectionName, opts.scopeKey, opts.cooldownMs)) {
+            return;
+          }
+        }
         const fsQuery = opts.buildQuery
           ? opts.buildQuery()
           : buildUnfilteredDeltaQuery(opts.collectionName, opts.scopeKey);
@@ -389,6 +398,14 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
         const items = Array.isArray(data[col]) ? data[col] : [];
         if (initializedSet.has(col) && items.length > 0) {
           offlineStore.syncFromFirestore(col, items);
+          // Mark cooldowns for unstripped/student-safe public catalog slices so login doesn't re-query Firestore
+          if (col === 'supervisors') {
+            markCooldownSynced('supervisors', 'all', true);
+            markCooldownSynced('supervisors', 'student', true);
+            markCooldownSynced('supervisors', 'supervisor', true);
+          } else if (col === 'projects' || col === 'achievements' || col === 'certificates') {
+            markCooldownSynced(col, 'all', true);
+          }
         }
       }
 
@@ -440,7 +457,13 @@ async function persistSetWithOutbox(
   merge: boolean = true,
   timeoutMs: number = 6000
 ): Promise<void> {
-  notifyCollectionMutated(collectionName);
+  const localDoc = PUBLIC_FEED_COLLECTIONS.has(collectionName)
+    ? offlineStore.getById(collectionName as any, docId)
+    : undefined;
+  notifyCollectionMutated(
+    collectionName,
+    localDoc && (localDoc as any).id ? { doc: localDoc } : undefined
+  );
   const ref = doc(db, collectionName, docId);
   try {
     await withFirestoreTimeout(
@@ -2053,8 +2076,14 @@ export function subscribeAuditLogs(onUpdate: (logs: AuditLog[]) => void): Unsubs
       return sorted;
     },
     onUpdate,
-    markDelta: false,
-    buildQuery: () => query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(50)),
+    markDelta: true,
+    buildQuery: () => {
+      const lastSyncOverlap = getDeltaLastSync('auditLogs', 'admin');
+      if (lastSyncOverlap) {
+        return query(collection(db, 'auditLogs'), where('timestamp', '>=', lastSyncOverlap));
+      }
+      return query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(50));
+    },
   });
 }
 
@@ -3917,7 +3946,7 @@ export async function saveTopActiveStudents(
       8000
     );
     offlineStore.applyFeaturedStudents(assignments);
-    notifyCollectionMutated('featuredStudents');
+    notifyCollectionMutated('featuredStudents', { assignments });
   } catch (err: any) {
     console.warn('Could not save featuredStudents setting document:', err?.message || err);
   }
@@ -4338,6 +4367,45 @@ export async function getOlympiadLeaderboard(olympiadId: string): Promise<Olympi
     });
   };
 
+  const now = Date.now();
+  const lastFetchedMs = lastLeaderboardFetchById.get(olympiadId) || 0;
+  if (now - lastFetchedMs < LEADERBOARD_COOLDOWN_MS) {
+    const cachedLocal = offlineStore.get('olympiadAttempts').filter(a => a.olympiadId === olympiadId && !a.isDeleted);
+    if (cachedLocal.length > 0) {
+      return sortLeaderboard(cachedLocal);
+    }
+  }
+
+  // 1. Try 60s edge/RAM-cached leaderboard API so 200 students don't trigger 40,000+ Firestore reads
+  if (typeof window !== 'undefined') {
+    try {
+      const resp = await fetch(
+        `/api/public-feed?scope=leaderboard&olympiadId=${encodeURIComponent(olympiadId)}`,
+        { method: 'GET' }
+      );
+      if (resp.ok) {
+        const data: any = await resp.json();
+        if (data?.ok && Array.isArray(data.attempts)) {
+          if (data.attempts.length > 0) {
+            offlineStore.syncFromFirestore('olympiadAttempts', data.attempts);
+          }
+          lastLeaderboardFetchById.set(olympiadId, Date.now());
+          if (data.quotaLimited) {
+            notifyQuotaState(true);
+          } else {
+            notifyQuotaState(false);
+          }
+          const merged = offlineStore
+            .get('olympiadAttempts')
+            .filter(a => a.olympiadId === olympiadId && !a.isDeleted);
+          return sortLeaderboard(merged.length > 0 ? merged : (data.attempts as OlympiadAttempt[]));
+        }
+      }
+    } catch {
+      // Fall through to direct Firestore read only if endpoint unreachable
+    }
+  }
+
   try {
     const q = query(
       collection(db, 'olympiadAttempts'),
@@ -4352,6 +4420,7 @@ export async function getOlympiadLeaderboard(olympiadId: string): Promise<Olympi
     if (fetched.length > 0) {
       offlineStore.syncFromFirestore('olympiadAttempts', fetched);
     }
+    lastLeaderboardFetchById.set(olympiadId, Date.now());
     const merged = offlineStore.get('olympiadAttempts').filter(a => a.olympiadId === olympiadId && !a.isDeleted);
     return sortLeaderboard(merged);
   } catch (err) {
@@ -4470,6 +4539,18 @@ export async function submitOlympiadAttempt(
   const cleanPayload = removeUndefinedFields(payload) as OlympiadAttempt;
   offlineStore.saveItem('olympiadAttempts', cleanPayload);
   await persistSetWithOutbox('olympiadAttempts', safeId, cleanPayload, true, 8000);
+  if (typeof window !== 'undefined' && cleanPayload.olympiadId) {
+    fetch('/api/public-feed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upsert',
+        collection: 'olympiadAttempts',
+        olympiadId: cleanPayload.olympiadId,
+        attempt: cleanPayload,
+      }),
+    }).catch(() => {});
+  }
   return cleanPayload;
 }
 
@@ -5192,6 +5273,12 @@ export function subscribeSiteFooterSettings(
   if (!inFlightCollectionSyncs.has(syncKey)) {
     const syncPromise = (async () => {
       try {
+        if (inFlightPublicFeedPromise) {
+          await inFlightPublicFeedPromise.catch(() => {});
+          if (cancelled || isWithinCooldown('siteFooter', 'all', CATALOG_SYNC_COOLDOWN_MS)) {
+            return;
+          }
+        }
         const res = await fetchSiteFooterFromCloud(false);
         if (!cancelled && res.synced && res.settings && !res.isEmpty) {
           onUpdate(res.settings);

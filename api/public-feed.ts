@@ -1,9 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 
-const FEED_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes RAM cache for primary feeds
-const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes RAM cache for public catalog stats
-const SITE_FOOTER_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes RAM cache for footer settings
+const FEED_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes RAM cache for primary feeds
+const CATALOG_CACHE_TTL_MS = 45 * 60 * 1000; // 45 minutes RAM cache for public catalog stats
+const SITE_FOOTER_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes RAM cache for footer settings
+const LEADERBOARD_CACHE_TTL_MS = 60 * 1000; // 60 seconds RAM/Edge cache for live olympiad rankings
 const QUOTA_CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
 const DELTA_OVERLAP_MS = 5 * 60 * 1000;
 const MIN_BUST_GAP_MS = 5000;
@@ -60,6 +61,10 @@ const collectionStores = new Map<AnyPublicCollection, Map<string, Record<string,
 const initializedCollections = new Set<AnyPublicCollection>();
 const seededFromSnapshot = new Set<AnyPublicCollection>();
 const lastSyncIsoByCollection = new Map<string, string>();
+const dirtyCollections = new Set<AnyPublicCollection>();
+let dirtyFeatured = false;
+const leaderboardCache = new Map<string, { fetchedAtMs: number; items: Record<string, any>[] }>();
+const inFlightLeaderboardFetches = new Map<string, Promise<Record<string, any>>>();
 let featuredStudentsCache: any[] = [];
 let featuredInitialized = false;
 let siteFooterCache: Record<string, any> | null = null;
@@ -142,10 +147,8 @@ function ensureSnapshotSeeded() {
         if (map.size > 0) {
           collectionStores.set(col, map);
           seededFromSnapshot.add(col);
-          // Seed catalog delta sync from snapshot baseline so cold starts don't scan 550+ static docs
-          if ((PUBLIC_CATALOG_COLLECTIONS as readonly string[]).includes(col)) {
-            lastSyncIsoByCollection.set(col, SNAPSHOT_BASELINE_ISO);
-          }
+          // Seed delta sync from snapshot baseline so cold starts don't re-scan static docs
+          lastSyncIsoByCollection.set(col, SNAPSHOT_BASELINE_ISO);
         }
       }
       break;
@@ -573,6 +576,130 @@ async function refreshFooterOnly(forceRefresh: boolean): Promise<Record<string, 
   }
 }
 
+async function refreshOlympiadLeaderboard(
+  olympiadId: string,
+  forceRefresh: boolean
+): Promise<Record<string, any>> {
+  const cleanId = String(olympiadId || '').trim();
+  if (!cleanId) {
+    return { ok: false, error: 'Missing olympiadId', attempts: [] };
+  }
+
+  const now = Date.now();
+  const cachedEntry = leaderboardCache.get(cleanId);
+  if (!forceRefresh && cachedEntry && now - cachedEntry.fetchedAtMs < LEADERBOARD_CACHE_TTL_MS) {
+    return {
+      ok: true,
+      cached: true,
+      olympiadId: cleanId,
+      attempts: cachedEntry.items,
+      quotaLimited: false,
+    };
+  }
+
+  if (now < firestoreReadBlockedUntil) {
+    return {
+      ok: true,
+      cached: Boolean(cachedEntry),
+      olympiadId: cleanId,
+      attempts: cachedEntry?.items || [],
+      quotaLimited: true,
+    };
+  }
+
+  const existingFlight = inFlightLeaderboardFetches.get(cleanId);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const flight = (async () => {
+    const { baseUrl } = buildFsBaseUrl();
+    const url = appendQuery(`${baseUrl}:runQuery`, []);
+    const body = {
+      structuredQuery: {
+        from: [{ collectionId: 'olympiadAttempts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'olympiadId' },
+            op: 'EQUAL',
+            value: { stringValue: cleanId },
+          },
+        },
+        limit: 350,
+      },
+    };
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (resp.status === 429) {
+        firestoreReadBlockedUntil = Date.now() + QUOTA_CIRCUIT_BREAKER_MS;
+        return {
+          ok: true,
+          cached: Boolean(cachedEntry),
+          olympiadId: cleanId,
+          attempts: cachedEntry?.items || [],
+          quotaLimited: true,
+        };
+      }
+      if (!resp.ok) {
+        return {
+          ok: Boolean(cachedEntry),
+          cached: Boolean(cachedEntry),
+          olympiadId: cleanId,
+          attempts: cachedEntry?.items || [],
+          error: `Leaderboard fetch failed (${resp.status})`,
+        };
+      }
+
+      const rows: any[] = await resp.json();
+      const items: Record<string, any>[] = [];
+      for (const row of rows) {
+        if (row?.document?.fields) {
+          const parts = String(row.document.name || '').split('/');
+          const id = parts[parts.length - 1] || '';
+          if (!id) continue;
+          const decoded = decodeFsFields(row.document.fields);
+          if (decoded.isDeleted) continue;
+          // Keep full leaderboard fields, omit heavy per-question answer/review payload if present
+          const { answers: _a, reviewItems: _r, ...summary } = decoded;
+          items.push({ id, ...summary });
+        }
+      }
+
+      leaderboardCache.set(cleanId, { fetchedAtMs: Date.now(), items });
+      return {
+        ok: true,
+        cached: false,
+        olympiadId: cleanId,
+        attempts: items,
+        quotaLimited: false,
+      };
+    } catch {
+      return {
+        ok: Boolean(cachedEntry),
+        cached: Boolean(cachedEntry),
+        olympiadId: cleanId,
+        attempts: cachedEntry?.items || [],
+        quotaLimited: Date.now() < firestoreReadBlockedUntil,
+      };
+    } finally {
+      clearTimeout(timeout);
+      inFlightLeaderboardFetches.delete(cleanId);
+    }
+  })();
+
+  inFlightLeaderboardFetches.set(cleanId, flight);
+  return flight;
+}
+
 async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<string, any>> {
   ensureSnapshotSeeded();
   const now = Date.now();
@@ -584,7 +711,7 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
     lastSiteFooterFetchedAtMs > 0 &&
     now - lastSiteFooterFetchedAtMs < SITE_FOOTER_CACHE_TTL_MS;
 
-  if (feedFresh && catalogFresh && footerFresh) {
+  if (feedFresh && catalogFresh && footerFresh && dirtyCollections.size === 0 && !dirtyFeatured) {
     return buildSnapshotResponse({ cached: true });
   }
 
@@ -603,8 +730,6 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
   inFlightFetch = (async () => {
     let hitQuota = false;
 
-    // 1. Prioritize lightweight single-doc settings (siteFooter & featuredStudents) FIRST
-    // so heavy collection scans can never starve them if quota runs tight.
     const siteFooterTask = !footerFresh
       ? (async () => {
           if (hitQuota) return;
@@ -623,7 +748,7 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
         })()
       : Promise.resolve();
 
-    const featuredTask = !feedFresh
+    const featuredTask = !feedFresh || dirtyFeatured
       ? (async () => {
           if (hitQuota) return;
           try {
@@ -631,6 +756,7 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
             if (Array.isArray(list)) {
               featuredStudentsCache = list;
               featuredInitialized = true;
+              dirtyFeatured = false;
             }
           } catch (err: any) {
             if (err instanceof QuotaExceededError) {
@@ -640,22 +766,37 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
         })()
       : Promise.resolve();
 
-    const primaryTasks = !feedFresh
-      ? PUBLIC_COLLECTIONS.map(async colName => {
-          if (hitQuota) return;
-          const res = await syncSingleCollection(colName);
-          if (res === 'quota') hitQuota = true;
-        })
-      : [];
+    const primaryTargets = !feedFresh
+      ? [...PUBLIC_COLLECTIONS]
+      : PUBLIC_COLLECTIONS.filter(col => dirtyCollections.has(col));
+
+    const primaryTasks = primaryTargets.map(async colName => {
+      if (hitQuota) return;
+      const res = await syncSingleCollection(colName);
+      if (res === 'quota') {
+        hitQuota = true;
+      } else if (res === 'ok') {
+        dirtyCollections.delete(colName);
+      }
+    });
 
     await Promise.all([siteFooterTask, featuredTask, ...primaryTasks]);
 
-    // 2. Sync catalog delta updates only if quota is healthy
-    if (!hitQuota && !catalogFresh) {
-      const catalogTasks = PUBLIC_CATALOG_COLLECTIONS.map(async colName => {
+    const catalogTargets = !hitQuota
+      ? (!catalogFresh
+          ? [...PUBLIC_CATALOG_COLLECTIONS]
+          : PUBLIC_CATALOG_COLLECTIONS.filter(col => dirtyCollections.has(col)))
+      : [];
+
+    if (catalogTargets.length > 0) {
+      const catalogTasks = catalogTargets.map(async colName => {
         if (hitQuota) return;
         const res = await syncSingleCollection(colName);
-        if (res === 'quota') hitQuota = true;
+        if (res === 'quota') {
+          hitQuota = true;
+        } else if (res === 'ok') {
+          dirtyCollections.delete(colName);
+        }
       });
       await Promise.all(catalogTasks);
     }
@@ -696,7 +837,8 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    if (body?.collection === 'siteFooter') {
+    const col = String(body?.collection || '').trim();
+    if (col === 'siteFooter') {
       lastSiteFooterFetchedAtMs = 0;
       if (body?.siteFooter && typeof body.siteFooter === 'object') {
         siteFooterCache = body.siteFooter;
@@ -704,6 +846,53 @@ export default async function handler(req: any, res: any) {
         lastSiteFooterFetchedAtMs = Date.now();
       }
       return sendJson(res, 200, { ok: true, invalidated: 'siteFooter' });
+    }
+
+    if (col === 'featuredStudents') {
+      if (Array.isArray(body?.assignments)) {
+        featuredStudentsCache = body.assignments;
+        featuredInitialized = true;
+        dirtyFeatured = false;
+      } else {
+        dirtyFeatured = true;
+      }
+      return sendJson(res, 200, { ok: true, invalidated: 'featuredStudents' });
+    }
+
+    if (col === 'olympiadAttempts' && body?.olympiadId && body?.attempt?.id) {
+      const oid = String(body.olympiadId);
+      const cachedEntry = leaderboardCache.get(oid);
+      if (cachedEntry) {
+        const idx = cachedEntry.items.findIndex(item => item.id === body.attempt.id);
+        const { answers: _a, reviewItems: _r, ...summary } = body.attempt;
+        if (idx >= 0) {
+          cachedEntry.items[idx] = summary;
+        } else {
+          cachedEntry.items.push(summary);
+        }
+      }
+      return sendJson(res, 200, { ok: true, upsertedLeaderboard: oid });
+    }
+
+    const isKnownPublicCol =
+      (PUBLIC_COLLECTIONS as readonly string[]).includes(col) ||
+      (PUBLIC_CATALOG_COLLECTIONS as readonly string[]).includes(col);
+
+    if (isKnownPublicCol) {
+      const typedCol = col as AnyPublicCollection;
+      if (body?.doc && body.doc.id) {
+        ensureSnapshotSeeded();
+        let map = collectionStores.get(typedCol);
+        if (!map) {
+          map = new Map();
+          collectionStores.set(typedCol, map);
+        }
+        map.set(String(body.doc.id), sanitizePublicDoc(typedCol, body.doc));
+        initializedCollections.add(typedCol);
+        return sendJson(res, 200, { ok: true, upserted: typedCol });
+      }
+      dirtyCollections.add(typedCol);
+      return sendJson(res, 200, { ok: true, invalidated: typedCol });
     }
 
     const now = Date.now();
@@ -722,12 +911,37 @@ export default async function handler(req: any, res: any) {
 
   const urlStr = String(req?.url || '');
   const refreshParam = req?.query?.refresh === '1' || urlStr.includes('refresh=1');
-  const scopeFooter = req?.query?.scope === 'footer' || urlStr.includes('scope=footer');
+  const scopeParam = String(req?.query?.scope || '');
+  const scopeFooter = scopeParam === 'footer' || urlStr.includes('scope=footer');
+  const scopeLeaderboard = scopeParam === 'leaderboard' || urlStr.includes('scope=leaderboard');
+  let olympiadIdParam = String(req?.query?.olympiadId || '');
+  if (!olympiadIdParam && urlStr.includes('olympiadId=')) {
+    try {
+      const parsedUrl = new URL(urlStr, 'http://localhost');
+      olympiadIdParam = parsedUrl.searchParams.get('olympiadId') || '';
+    } catch {
+      // ignore URL parse error
+    }
+  }
 
   const now = Date.now();
   const allowManualRefresh = refreshParam && now - lastRefreshRequestedAtMs >= MIN_BUST_GAP_MS;
   if (allowManualRefresh) {
     lastRefreshRequestedAtMs = now;
+  }
+
+  if (scopeLeaderboard) {
+    if (allowManualRefresh) {
+      res.setHeader('Cache-Control', 'no-store');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+    }
+    try {
+      const data = await refreshOlympiadLeaderboard(olympiadIdParam, allowManualRefresh);
+      return sendJson(res, 200, data);
+    } catch {
+      return sendJson(res, 200, { ok: false, olympiadId: olympiadIdParam, attempts: [] });
+    }
   }
 
   if (allowManualRefresh) {

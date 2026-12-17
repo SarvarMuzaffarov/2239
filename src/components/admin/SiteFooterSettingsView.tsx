@@ -60,10 +60,10 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
     setForm(normalizeSiteFooterSettings(settings));
   }, [settings]);
 
-  const handleSyncFromCloud = async (silent = false) => {
+  const handleSyncFromCloud = async (silent = false, forceRefresh = !silent) => {
     setIsSyncingCloud(true);
     try {
-      const res = await fetchSiteFooterFromCloud(true);
+      const res = await fetchSiteFooterFromCloud(forceRefresh);
       if (res.synced && res.settings) {
         if (!res.isEmpty) {
           setForm(res.settings);
@@ -99,7 +99,7 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!settings?.updatedAt) {
-      handleSyncFromCloud(true).catch(() => {});
+      handleSyncFromCloud(true, false).catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
