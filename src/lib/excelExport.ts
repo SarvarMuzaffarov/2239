@@ -1,6 +1,5 @@
 import * as XLSX from 'xlsx';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from './firebase';
+import { collection, getDocs, query, where, db } from './neonClient';
 import { canonicalizeDirection, OFFICIAL_DIRECTIONS } from '../constants/directions';
 import type {
   StudentProfile,

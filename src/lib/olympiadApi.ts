@@ -1,5 +1,4 @@
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { doc, getDoc, db } from './neonClient';
 import { offlineStore } from './offlineStore';
 import type {
   OlympiadQuestion,

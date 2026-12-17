@@ -1,5 +1,4 @@
-import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { doc, setDoc, updateDoc, deleteDoc, db } from './neonClient';
 import { idbGetCollection, idbSaveCollection } from './indexedDbStorage';
 
 const OUTBOX_IDB_KEY = '__sync_outbox_v1';

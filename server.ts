@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import telegramResetHandler, { startTelegramPolling } from './api/telegram/reset.ts';
 import publicFeedHandler from './api/public-feed.ts';
+import dbHandler from './api/db.ts';
 
 dotenv.config();
 
@@ -991,6 +992,9 @@ async function startServer() {
   // Shared cached public feed endpoint (eliminates per-visitor Firestore reads)
   app.all('/api/public-feed', (req, res) => publicFeedHandler(req, res));
 
+  // Neon PostgreSQL database RPC endpoint
+  app.all('/api/db', (req, res) => dbHandler(req, res));
+
   // Health check endpoint
   app.get('/api/health', (req, res) => {
     res.json({
@@ -998,6 +1002,7 @@ async function startServer() {
       time: new Date().toISOString(),
       googleDriveConfigured: Boolean(driveScriptUrl),
       telegramResetConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+      databaseConfigured: Boolean(process.env.DATABASE_URL || process.env.POSTGRES_URL),
       circuits: {
         'gemini-3.5-flash-lite': isModelAvailable('gemini-3.5-flash-lite'),
         'gemini-flash-lite-latest': isModelAvailable('gemini-flash-lite-latest'),

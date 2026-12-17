@@ -11,8 +11,9 @@ import {
   collection,
   deleteDoc,
   getDocs,
-} from 'firebase/firestore';
-import { storage, db, firebaseConfig } from './firebase';
+  db,
+} from './neonClient';
+import { storage, firebaseConfig } from './firebase';
 
 // Fast retry timeout limits so Firebase Storage never hangs the client for 10 minutes
 try {

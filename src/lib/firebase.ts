@@ -1,15 +1,8 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import {
-  initializeFirestore,
-  getFirestore,
-  setLogLevel,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-  memoryLocalCache,
-} from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 import { getStorage } from 'firebase/storage';
 import rawConfig from '../../firebase-applet-config.json';
+export { db } from './neonClient';
 
 export const firebaseConfig = {
   apiKey: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY) || rawConfig.apiKey,
@@ -21,47 +14,7 @@ export const firebaseConfig = {
   firestoreDatabaseId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_DATABASE_ID) || rawConfig.firestoreDatabaseId,
 };
 
-// Silence benign internal network transport switch logs from Firestore WebChannel
-setLogLevel('silent');
-
-// Initialize Firebase App
+// Initialize Firebase App (used only for optional legacy Firebase Storage fallback)
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-
-// Initialize Firestore with persistent IndexedDB cache (multi-tab manager) to preserve free quota
-export const db = (() => {
-  try {
-    const hasIndexedDb = typeof window !== 'undefined' && !!window.indexedDB;
-    return initializeFirestore(
-      app,
-      {
-        experimentalAutoDetectLongPolling: true,
-        localCache: hasIndexedDb
-          ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
-          : memoryLocalCache(),
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch (err) {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalAutoDetectLongPolling: true,
-          localCache: memoryLocalCache(),
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-    }
-  }
-})();
-
-// Initialize Auth
 export const auth = getAuth(app);
-
-// Initialize Storage
 export const storage = getStorage(app);
-
-
-

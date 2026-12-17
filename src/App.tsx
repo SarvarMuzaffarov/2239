@@ -81,8 +81,7 @@ import {
   unenrollFromClub,
   type SubscriptionScope,
 } from './services/firestoreService';
-import { doc, getDocs, collection, query, where, limit, onSnapshot } from 'firebase/firestore';
-import { db } from './lib/firebase';
+import { doc, getDocs, collection, query, where, limit, onSnapshot, db } from './lib/neonClient';
 import { normalizePhone } from './lib/crypto';
 import { offlineStore } from './lib/offlineStore';
 import { initSyncOutboxAutoFlush } from './lib/syncOutbox';

@@ -1,6 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import {
+  isNeonConfigured,
+  getNeonDoc,
+  upsertNeonDoc,
+  deleteNeonDoc,
+  queryNeonDocs,
+} from '../../src/server/neonDb';
 
 const ALLOWED_RECOVERY_ROLES = new Set(['student', 'supervisor']);
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -398,6 +405,9 @@ function appendQuery(url: string, extraParams: string[]): string {
 }
 
 async function fsGetDoc(collectionName: string, docId: string): Promise<Record<string, any> | null> {
+  if (isNeonConfigured()) {
+    return getNeonDoc(collectionName, docId);
+  }
   if (Date.now() < firestoreReadBlockedUntil) {
     throw new QuotaExceededError('Firestore read circuit breaker open');
   }
@@ -433,6 +443,10 @@ async function fsSetDoc(
   data: Record<string, any>,
   updateMaskFields?: string[]
 ): Promise<void> {
+  if (isNeonConfigured()) {
+    await upsertNeonDoc(collectionName, docId, data, Boolean(updateMaskFields && updateMaskFields.length > 0));
+    return;
+  }
   const { baseUrl } = buildFsBaseUrl();
   const maskParams = (updateMaskFields || []).map(f => `updateMask.fieldPaths=${encodeURIComponent(f)}`);
   const url = appendQuery(
@@ -470,6 +484,10 @@ async function fsSetDoc(
 }
 
 async function fsDeleteDoc(collectionName: string, docId: string): Promise<void> {
+  if (isNeonConfigured()) {
+    await deleteNeonDoc(collectionName, docId);
+    return;
+  }
   const { baseUrl } = buildFsBaseUrl();
   const url = appendQuery(`${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`, []);
   const controller = new AbortController();
@@ -482,6 +500,13 @@ async function fsDeleteDoc(collectionName: string, docId: string): Promise<void>
 }
 
 async function fsFindUserByPhoneQuery(normalizedPhone: string): Promise<Record<string, any> | null> {
+  if (isNeonConfigured()) {
+    const docs = await queryNeonDocs('users', {
+      filters: [{ field: 'phone', op: '==', value: normalizedPhone }],
+      limitCount: 10,
+    });
+    return docs.length === 0 ? null : docs.find(d => d.isActive !== false && !d.isDeleted) || docs[0];
+  }
   if (Date.now() < firestoreReadBlockedUntil) {
     throw new QuotaExceededError('Firestore read circuit breaker open');
   }

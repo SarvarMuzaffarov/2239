@@ -17,11 +17,11 @@ import {
   onSnapshot,
   serverTimestamp,
   runTransaction,
+  db,
   type Unsubscribe,
   type QueryDocumentSnapshot,
   type DocumentData,
-} from 'firebase/firestore';
-import { db } from '../lib/firebase';
+} from '../lib/neonClient';
 import type {
   StudentProfile,
   SupervisorProfile,

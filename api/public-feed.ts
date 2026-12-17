@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { isNeonConfigured, queryNeonDocs, getNeonDoc } from '../src/server/neonDb';
 
 const FEED_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes RAM cache for primary feeds
 const CATALOG_CACHE_TTL_MS = 45 * 60 * 1000; // 45 minutes RAM cache for public catalog stats
@@ -262,6 +263,11 @@ function decodeFsFields(fields: Record<string, any>): Record<string, any> {
 }
 
 async function fetchCollectionFull(collectionName: AnyPublicCollection): Promise<Record<string, any>[]> {
+  if (isNeonConfigured()) {
+    const docs = await queryNeonDocs(collectionName);
+    return docs.map(d => sanitizePublicDoc(collectionName, d));
+  }
+
   if (Date.now() < firestoreReadBlockedUntil) {
     throw new QuotaExceededError('Firestore read circuit breaker active');
   }
@@ -328,6 +334,13 @@ async function fetchCollectionDelta(
   collectionName: AnyPublicCollection,
   sinceIso: string
 ): Promise<Record<string, any>[]> {
+  if (isNeonConfigured()) {
+    const docs = await queryNeonDocs(collectionName, {
+      filters: [{ field: 'updatedAt', op: '>=', value: sinceIso }],
+    });
+    return docs.map(d => sanitizePublicDoc(collectionName, d));
+  }
+
   if (Date.now() < firestoreReadBlockedUntil) {
     throw new QuotaExceededError('Firestore read circuit breaker active');
   }
@@ -382,6 +395,11 @@ async function fetchCollectionDelta(
 }
 
 async function fetchFeaturedStudentsDoc(): Promise<any[] | null> {
+  if (isNeonConfigured()) {
+    const docData = await getNeonDoc('settings', 'featuredStudents');
+    return docData && Array.isArray(docData.assignments) ? docData.assignments : [];
+  }
+
   if (Date.now() < firestoreReadBlockedUntil) {
     throw new QuotaExceededError('Firestore read circuit breaker active');
   }
@@ -408,6 +426,11 @@ async function fetchFeaturedStudentsDoc(): Promise<any[] | null> {
 }
 
 async function fetchSiteFooterDoc(): Promise<Record<string, any> | null> {
+  if (isNeonConfigured()) {
+    const docData = await getNeonDoc('settings', 'siteFooter');
+    return docData || {};
+  }
+
   if (Date.now() < firestoreReadBlockedUntil) {
     throw new QuotaExceededError('Firestore read circuit breaker active');
   }
@@ -469,11 +492,13 @@ function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, 
 
 async function syncSingleCollection(colName: AnyPublicCollection): Promise<'ok' | 'quota' | 'error'> {
   try {
-    const isWarmOrSeeded = initializedCollections.has(colName) || seededFromSnapshot.has(colName);
+    const useDelta = !isNeonConfigured()
+      ? (initializedCollections.has(colName) || seededFromSnapshot.has(colName))
+      : initializedCollections.has(colName);
     const lastIso = lastSyncIsoByCollection.get(colName);
     let docs: Record<string, any>[];
 
-    if (isWarmOrSeeded && lastIso) {
+    if (useDelta && lastIso) {
       const overlapIso = new Date(Math.max(0, Date.parse(lastIso) - DELTA_OVERLAP_MS)).toISOString();
       docs = await fetchCollectionDelta(colName, overlapIso);
       let map = collectionStores.get(colName);
@@ -595,6 +620,47 @@ async function refreshOlympiadLeaderboard(
       attempts: cachedEntry.items,
       quotaLimited: false,
     };
+  }
+
+  if (isNeonConfigured()) {
+    const existingFlight = inFlightLeaderboardFetches.get(cleanId);
+    if (existingFlight) return existingFlight;
+
+    const flight = (async () => {
+      try {
+        const docs = await queryNeonDocs('olympiadAttempts', {
+          filters: [{ field: 'olympiadId', op: '==', value: cleanId }],
+          limitCount: 350,
+        });
+        const items: Record<string, any>[] = [];
+        for (const decoded of docs) {
+          if (decoded.isDeleted) continue;
+          const { answers: _a, reviewItems: _r, ...summary } = decoded;
+          items.push(summary);
+        }
+        leaderboardCache.set(cleanId, { fetchedAtMs: Date.now(), items });
+        return {
+          ok: true,
+          cached: false,
+          olympiadId: cleanId,
+          attempts: items,
+          quotaLimited: false,
+        };
+      } catch {
+        return {
+          ok: Boolean(cachedEntry),
+          cached: Boolean(cachedEntry),
+          olympiadId: cleanId,
+          attempts: cachedEntry?.items || [],
+          quotaLimited: false,
+        };
+      } finally {
+        inFlightLeaderboardFetches.delete(cleanId);
+      }
+    })();
+
+    inFlightLeaderboardFetches.set(cleanId, flight);
+    return flight;
   }
 
   if (now < firestoreReadBlockedUntil) {

@@ -9,8 +9,8 @@ import {
   query,
   where,
   limit,
-} from 'firebase/firestore';
-import { db } from '../lib/firebase';
+  db,
+} from '../lib/neonClient';
 import {
   hashPassword,
   generateSalt,
