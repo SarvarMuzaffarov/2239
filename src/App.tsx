@@ -53,6 +53,7 @@ import {
   saveUserSession,
   logoutUserSession,
   refreshUserSessionActivity,
+  verifyStoredSessionWithServer,
 } from './services/authService';
 import {
   subscribeStudents,
@@ -613,18 +614,32 @@ export default function App() {
     };
   }, [events, announcements, projects, olympiadTests]);
 
-  // Initial session check (single-doc onSnapshot below handles fresh Firestore profile sync)
+  // Initial session check + server-side token verification on mount
   useEffect(() => {
+    let cancelled = false;
     try {
       const session = getCurrentUserSession();
       if (session) {
         setCurrentUser(session);
+        verifyStoredSessionWithServer().then(res => {
+          if (cancelled) return;
+          if (res.status === 'invalid') {
+            setCurrentUser(null);
+            setScholarshipApplications([]);
+            setCurrentView('public');
+          } else if (res.status === 'ok') {
+            setCurrentUser(prev => (prev ? { ...prev, ...res.user } : res.user));
+          }
+        });
       }
     } catch (err) {
       console.warn('App initialization note (offline/connecting):', err);
     } finally {
       setIsAuthLoading(false);
     }
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Real-time listener for current user's own document (ensures permissions, photo, role, and status update instantly)

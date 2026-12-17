@@ -552,7 +552,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                           <p className="text-slate-600">{new Date(student.createdAt).toLocaleString()}</p>
                         </div>
                         <div className="space-y-1">
-                          <span className="text-slate-400">Talaba ID (Firestore):</span>
+                          <span className="text-slate-400">Talaba ID:</span>
                           <p className="font-mono text-slate-500 text-[11px] select-all">{student.id}</p>
                         </div>
                       </div>

@@ -411,7 +411,7 @@ export const PublicLandingPage: React.FC<Props> = ({
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs text-slate-500">
-              Cloud Firestore real-time ma'lumotlari asosida
+              Yangilangan rasmiy ma'lumotlar asosida
             </span>
             <button
               type="button"

@@ -27,7 +27,7 @@ function formatToastMessage(msg?: string): { message: string; type?: 'success' |
     (msg.includes('Quota') && msg.includes('quota metric'))
   ) {
     return {
-      message: "Firebase kunlik bepul so'rovlar limiti (50,000 ta) tugagan. Tizim xavfsiz lokal rejimda ishlamoqda — kiritilgan o'zgarishlar qurilmada saqlandi va limit tiklangach bazaga sinxronlanadi.",
+      message: "Server so'rovlari limiti vaqtincha to'lgan. Tizim xavfsiz lokal rejimda ishlamoqda — kiritilgan o'zgarishlar qurilmada saqlandi va keyinroq bazaga sinxronlanadi.",
       type: 'info',
     };
   }

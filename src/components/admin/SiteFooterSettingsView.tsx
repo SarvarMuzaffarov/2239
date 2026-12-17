@@ -72,7 +72,7 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
           if (!silent) {
             setStatusMsg({
               type: 'success',
-              text: 'Bulutdagi (Firestore) saqlangan muallif va sayt ma’lumotlari yuklandi.',
+              text: 'Server bazasida saqlangan muallif va sayt ma’lumotlari yuklandi.',
             });
           }
         } else if (!silent) {
@@ -84,7 +84,7 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
       } else if (res.quotaLimited) {
         setStatusMsg({
           type: 'info',
-          text: 'Firestore kunlik bepul o‘qish limiti vaqtincha tugagan (429). Limit yangilangach boshqa brauzerlarda ham bulutdan avtomatik yuklanadi.',
+          text: 'Server so‘rov limiti vaqtincha to‘lgan (429). Limit yangilangach boshqa brauzerlarda ham avtomatik yuklanadi.',
         });
       } else if (!silent) {
         setStatusMsg({
@@ -182,7 +182,7 @@ export const SiteFooterSettingsView: React.FC<Props> = ({
       } else {
         setStatusMsg({
           type: 'info',
-          text: 'Ma’lumotlar joriy brauzerga saqlandi va Firestore kvotasi/ulanishi tiklanishi bilan avtomatik bulutga yuboriladi.',
+          text: 'Ma’lumotlar joriy brauzerga saqlandi va server ulanishi tiklanishi bilan avtomatik bazaga yuboriladi.',
         });
         onNotify('info', 'Ma’lumotlar lokal saqlandi va bulutga yuborish navbatiga qo‘yildi.');
       }

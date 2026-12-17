@@ -440,7 +440,7 @@ export const EventParticipantsModal: React.FC<EventParticipantsModalProps> = ({
                 description={
                   searchQuery.trim()
                     ? "Iltimos, boshqa kalit so‘z orqali qidirib ko‘ring."
-                    : "Talabalar o‘z kabinetlaridan ushbu tadbirga ro‘yxatdan o‘tganda ular avtomatik real-time paydo bo‘ladi."
+                    : "Talabalar o‘z kabinetlaridan ushbu tadbirga ro‘yxatdan o‘tganda ular avtomatik tarzda paydo bo‘ladi."
                 }
               />
             </div>

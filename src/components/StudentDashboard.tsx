@@ -411,7 +411,7 @@ export const StudentDashboard: React.FC<Props> = ({
 
       setProjectUploadStep('saving');
       setProjectUploadPercent(100);
-      setProjectUploadMessage('Ma’lumotlar Firestore’ga saqlanmoqda...');
+      setProjectUploadMessage('Ma’lumotlar bazaga saqlanmoqda...');
 
       await createProjectOrStartup({
         type: projectModalType,
@@ -499,7 +499,7 @@ export const StudentDashboard: React.FC<Props> = ({
 
       setAchUploadStep('saving');
       setAchUploadPercent(100);
-      setAchUploadMessage('Ma’lumotlar Firestore’ga saqlanmoqda...');
+      setAchUploadMessage('Ma’lumotlar bazaga saqlanmoqda...');
 
       await createAchievement({
         studentId,
@@ -581,7 +581,7 @@ export const StudentDashboard: React.FC<Props> = ({
 
       setCertUploadStep('saving');
       setCertUploadPercent(100);
-      setCertUploadMessage('Ma’lumotlar Firestore’ga saqlanmoqda...');
+      setCertUploadMessage('Ma’lumotlar bazaga saqlanmoqda...');
 
       const randomCertNum = `CERT-STUD-${Date.now().toString().slice(-6)}`;
 
@@ -685,7 +685,7 @@ export const StudentDashboard: React.FC<Props> = ({
 
       setLangUploadStep('saving');
       setLangUploadPercent(100);
-      setLangUploadMessage('Ma’lumotlar Firestore’ga saqlanmoqda...');
+      setLangUploadMessage('Ma’lumotlar bazaga saqlanmoqda...');
 
       await createLanguageCertificate({
         studentId,
@@ -2278,7 +2278,7 @@ export const StudentDashboard: React.FC<Props> = ({
                           : projectUploadStep === 'uploading'
                           ? `Yuklanmoqda... ${projectUploadPercent}%`
                           : projectUploadStep === 'saving'
-                          ? 'Firestore’ga saqlanmoqda...'
+                          ? 'Bazaga saqlanmoqda...'
                           : 'Yuklanmoqda...'}
                       </span>
                     </>
@@ -2488,7 +2488,7 @@ export const StudentDashboard: React.FC<Props> = ({
                           : achUploadStep === 'uploading'
                           ? `Yuklanmoqda... ${achUploadPercent}%`
                           : achUploadStep === 'saving'
-                          ? 'Firestore’ga saqlanmoqda...'
+                          ? 'Bazaga saqlanmoqda...'
                           : 'Yuklanmoqda...'}
                       </span>
                     </>
@@ -2696,7 +2696,7 @@ export const StudentDashboard: React.FC<Props> = ({
                           : certUploadStep === 'uploading'
                           ? `Yuklanmoqda... ${certUploadPercent}%`
                           : certUploadStep === 'saving'
-                          ? 'Firestore’ga saqlanmoqda...'
+                          ? 'Bazaga saqlanmoqda...'
                           : 'Yuklanmoqda...'}
                       </span>
                     </>

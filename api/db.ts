@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { neon } from '@neondatabase/serverless';
 
 type FilterOp =
@@ -193,6 +194,19 @@ function getNestedValue(target: Record<string, any>, dottedKey: string): any {
   return cur;
 }
 
+const MEDIA_URL_FIELDS = new Set(['fileUrl', 'avatarUrl', 'photoURL', 'photoUrl']);
+
+function isVirtualMediaProxyUrl(val: unknown): boolean {
+  return typeof val === 'string' && val.startsWith('/api/media?');
+}
+
+function patchHasVirtualMediaUrl(patch: Record<string, any>): boolean {
+  for (const field of MEDIA_URL_FIELDS) {
+    if (isVirtualMediaProxyUrl(patch?.[field])) return true;
+  }
+  return false;
+}
+
 function applyPatchWithSentinels(
   existing: Record<string, any> | null,
   patch: Record<string, any>,
@@ -204,6 +218,21 @@ function applyPatchWithSentinels(
   for (const [key, rawVal] of Object.entries(patch)) {
     if (rawVal === undefined) continue;
     const isDotted = key.includes('.');
+    if (
+      !isDotted &&
+      MEDIA_URL_FIELDS.has(key) &&
+      isVirtualMediaProxyUrl(rawVal) &&
+      existing &&
+      typeof existing[key] === 'string' &&
+      existing[key] &&
+      !isVirtualMediaProxyUrl(existing[key])
+    ) {
+      base[key] = existing[key];
+      if (key === 'fileUrl' && typeof existing.fileDataUrl === 'string' && !('fileDataUrl' in patch)) {
+        base.fileDataUrl = existing.fileDataUrl;
+      }
+      continue;
+    }
     if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
       const sentinel = (rawVal as any).__sentinel;
       if (sentinel === 'deleteField') {
@@ -260,7 +289,7 @@ async function upsertNeonDoc(
   const sql = getNeonSql();
 
   let existing: Record<string, any> | null = null;
-  if (merge) {
+  if (merge || patchHasVirtualMediaUrl(payload)) {
     existing = await getNeonDoc(collectionName, docId);
   }
 
@@ -628,8 +657,385 @@ async function countNeonDocs(collectionName: string, filters: QueryFilterClause[
 
 function setApiHeaders(res: any) {
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+}
+
+interface SessionClaims {
+  uid: string;
+  role: string;
+  stuId?: string;
+  supId?: string;
+}
+
+function getSessionSecret(): string {
+  const explicit = String(process.env.SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+  const dbUrl = getDatabaseUrl() || String(process.env.GOOGLE_DRIVE_SECRET || 'iqtidor-fallback-dev-secret').trim();
+  return crypto.createHmac('sha256', dbUrl).update('iqtidor-session-key-v1').digest('hex');
+}
+
+function verifyBearerToken(authHeader: string | undefined): SessionClaims | null {
+  const raw = String(authHeader || '').trim();
+  if (!raw.toLowerCase().startsWith('bearer ')) return null;
+  const token = raw.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.role !== 'string') return null;
+    if (typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+    return {
+      uid: parsed.uid,
+      role: parsed.role,
+      ...(typeof parsed.stuId === 'string' ? { stuId: parsed.stuId } : {}),
+      ...(typeof parsed.supId === 'string' ? { supId: parsed.supId } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const PUBLIC_READ_COLLECTIONS = new Set([
+  'students',
+  'supervisors',
+  'projects',
+  'achievements',
+  'certificates',
+  'languageCertificates',
+  'events',
+  'announcements',
+  'clubs',
+  'olympiadTests',
+  'olympiadAttempts',
+  'polls',
+  'scholarships',
+  'settings',
+  'profile_photos',
+  'firebase_storage_files',
+]);
+
+const OFFLOAD_LIST_MEDIA_COLLECTIONS = new Set([
+  'students',
+  'supervisors',
+  'languageCertificates',
+  'certificates',
+  'projects',
+  'achievements',
+  'events',
+  'announcements',
+]);
+
+function isAdminRole(role?: string): boolean {
+  return role === 'admin' || role === 'superAdmin';
+}
+
+function offloadListMediaFields(colPath: string, rawDoc: Record<string, any>): Record<string, any> {
+  const baseCol = colPath.split('/')[0];
+  if (!OFFLOAD_LIST_MEDIA_COLLECTIONS.has(baseCol)) return rawDoc;
+  const docId = String(rawDoc?.id || '').trim();
+  if (!docId) return rawDoc;
+
+  const out = { ...rawDoc };
+  const hasDataFileUrl = typeof out.fileUrl === 'string' && out.fileUrl.startsWith('data:');
+  const hasInlineFileData = typeof out.fileDataUrl === 'string' && out.fileDataUrl.startsWith('data:');
+  if (hasDataFileUrl || hasInlineFileData) {
+    delete out.fileDataUrl;
+    const cur = typeof out.fileUrl === 'string' ? out.fileUrl : '';
+    if (!cur || cur.startsWith('data:') || cur.startsWith('local-cert-cache://')) {
+      out.fileUrl = `/api/media?col=${encodeURIComponent(baseCol)}&id=${encodeURIComponent(docId)}`;
+    }
+    out.hasFile = true;
+  } else if (typeof out.fileDataUrl === 'string' && out.fileDataUrl.length > 4096) {
+    delete out.fileDataUrl;
+  }
+
+  const avatarUrl =
+    (typeof out.avatarUrl === 'string' && out.avatarUrl.startsWith('data:') ? out.avatarUrl : '') ||
+    (typeof out.photoURL === 'string' && out.photoURL.startsWith('data:') ? out.photoURL : '') ||
+    (typeof out.photoUrl === 'string' && out.photoUrl.startsWith('data:') ? out.photoUrl : '');
+  if (avatarUrl) {
+    const mediaAvatar = `/api/media?col=${encodeURIComponent(baseCol)}&id=${encodeURIComponent(docId)}&kind=avatar`;
+    if (typeof out.avatarUrl === 'string' && out.avatarUrl.startsWith('data:')) out.avatarUrl = mediaAvatar;
+    if (typeof out.photoURL === 'string' && out.photoURL.startsWith('data:')) out.photoURL = mediaAvatar;
+    if (typeof out.photoUrl === 'string' && out.photoUrl.startsWith('data:')) out.photoUrl = mediaAvatar;
+  }
+  return out;
+}
+
+function sanitizeDocForReader(
+  colPath: string,
+  doc: Record<string, any>,
+  session: SessionClaims | null,
+  isListQuery: boolean
+): Record<string, any> {
+  const baseCol = colPath.split('/')[0];
+  let out = isListQuery ? offloadListMediaFields(colPath, doc) : { ...doc };
+
+  if (baseCol === 'users') {
+    const { passwordHash: _ph, salt: _s, password: _pw, ...safeUser } = out;
+    out = { ...safeUser, passwordHash: '', salt: '' };
+  }
+
+  if (!session) {
+    if (baseCol === 'students') {
+      const { phone: _p, passport: _pass, userId: _uid, email: _em, ...rest } = out;
+      return rest;
+    }
+    if (baseCol === 'supervisors') {
+      const { phone: _p, email: _em, userId: _uid, ...rest } = out;
+      return rest;
+    }
+    if (baseCol === 'projects' || baseCol === 'languageCertificates') {
+      const { studentPhone: _sp, phone: _p, ...rest } = out;
+      return rest;
+    }
+    if (baseCol === 'olympiadTests') {
+      const { encryptedBank: _eb, ...rest } = out;
+      return rest;
+    }
+    if (baseCol === 'olympiadAttempts') {
+      const { answers: _a, reviewItems: _r, ...rest } = out;
+      return rest;
+    }
+  }
+
+  return out;
+}
+
+function canReadCollection(
+  colPath: string,
+  session: SessionClaims | null,
+  docId?: string,
+  filters: QueryFilterClause[] = []
+): boolean {
+  const baseCol = colPath.split('/')[0];
+  if (session && isAdminRole(session.role)) return true;
+
+  if (!session) {
+    return PUBLIC_READ_COLLECTIONS.has(baseCol);
+  }
+
+  if (PUBLIC_READ_COLLECTIONS.has(baseCol)) return true;
+
+  if (baseCol === 'users') {
+    return Boolean(docId && docId === session.uid);
+  }
+
+  if (baseCol === 'clubEnrollments' || baseCol === 'eventRegistrations' || baseCol === 'scholarshipApplications') {
+    if (session.role === 'supervisor' && (baseCol === 'clubEnrollments' || baseCol === 'eventRegistrations')) {
+      return true;
+    }
+    if (session.stuId && filters.some(f => f.field === 'studentId' && f.op === '==' && f.value === session.stuId)) {
+      return true;
+    }
+    return Boolean(docId);
+  }
+
+  return false;
+}
+
+function canWriteDoc(
+  session: SessionClaims | null,
+  op: 'set' | 'update' | 'delete',
+  colPath: string,
+  docId: string,
+  data: Record<string, any>,
+  existing: Record<string, any> | null
+): { allowed: boolean; sanitizedData?: Record<string, any>; reason?: string } {
+  const baseCol = colPath.split('/')[0];
+
+  // Guest / authenticated safe poll voting only
+  if (baseCol === 'polls' && op !== 'delete' && existing && !existing.isDeleted && existing.status === 'Faol') {
+    if (!session) {
+      const allowedPollKeys = new Set(['id', 'options', 'totalVotes', 'voterVotes', 'updatedAt']);
+      const changingUnrelated = Object.keys(data).some(k => {
+        if (allowedPollKeys.has(k)) return false;
+        return JSON.stringify(data[k]) !== JSON.stringify(existing[k]);
+      });
+      if (!changingUnrelated && data.voterVotes && typeof data.voterVotes === 'object') {
+        return {
+          allowed: true,
+          sanitizedData: {
+            options: data.options,
+            totalVotes: data.totalVotes,
+            voterVotes: data.voterVotes,
+            updatedAt: data.updatedAt || new Date().toISOString(),
+          },
+        };
+      }
+    }
+  }
+
+  if (!session) {
+    return { allowed: false, reason: 'Tizimga kirish talab etiladi.' };
+  }
+
+  if (session.role === 'superAdmin') {
+    return { allowed: true };
+  }
+
+  if (session.role === 'admin') {
+    if (baseCol === 'users') {
+      const targetRole = String(data?.role || existing?.role || '');
+      if (targetRole === 'admin' || targetRole === 'superAdmin' || 'permissions' in data) {
+        return { allowed: false, reason: 'Faqat Super Admin administrator huquqlarini o‘zgartira oladi.' };
+      }
+    }
+    return { allowed: true };
+  }
+
+  if (baseCol === 'auditLogs' && op === 'set') {
+    if (data?.actorId === session.uid) {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: 'Audit yozuvi ruxsatsiz.' };
+  }
+
+  if (baseCol === 'users' && op !== 'delete' && docId === session.uid) {
+    const {
+      role: _r,
+      permissions: _p,
+      isActive: _a,
+      isDeleted: _d,
+      studentId: _sid,
+      supervisorId: _supid,
+      ...safeUpdates
+    } = data;
+    return { allowed: true, sanitizedData: safeUpdates };
+  }
+
+  if (baseCol === 'firebase_storage_files') {
+    if (colPath.includes('/chunks')) {
+      return { allowed: op !== 'delete' };
+    }
+    const ownerStuId = existing?.studentId || data?.studentId;
+    if (!existing || !ownerStuId || ownerStuId === session.stuId || ownerStuId === session.uid || ownerStuId === 'admin') {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: 'Faylga ruxsat yo‘q.' };
+  }
+
+  if (baseCol === 'profile_photos') {
+    if (docId === session.uid || (session.stuId && docId === session.stuId) || (session.supId && docId === session.supId)) {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: 'Boshqa foydalanuvchi rasmini o‘zgartirish mumkin emas.' };
+  }
+
+  if (session.role === 'student') {
+    if (baseCol === 'students' && op !== 'delete') {
+      if (
+        (session.stuId && docId === session.stuId) ||
+        existing?.userId === session.uid ||
+        data?.userId === session.uid
+      ) {
+        const { isDeleted: _d, ...safeStu } = data;
+        return { allowed: true, sanitizedData: safeStu };
+      }
+      return { allowed: false, reason: 'Faqat o‘z profilingizni tahrirlashingiz mumkin.' };
+    }
+
+    if (
+      baseCol === 'projects' ||
+      baseCol === 'achievements' ||
+      baseCol === 'certificates' ||
+      baseCol === 'languageCertificates' ||
+      baseCol === 'clubEnrollments' ||
+      baseCol === 'eventRegistrations' ||
+      baseCol === 'scholarshipApplications' ||
+      baseCol === 'olympiadAttempts'
+    ) {
+      const targetStuId = existing?.studentId || data?.studentId;
+      const targetUserId = existing?.userId || data?.userId;
+      const matchesStudent =
+        (session.stuId && targetStuId === session.stuId) ||
+        targetUserId === session.uid ||
+        (baseCol === 'eventRegistrations' && session.stuId && docId.endsWith(`_${session.stuId}`));
+      if (matchesStudent) {
+        return { allowed: true };
+      }
+      return { allowed: false, reason: 'Faqat o‘zingizga tegishli yozuvlarni boshqarishingiz mumkin.' };
+    }
+
+    if (baseCol === 'clubs' && op !== 'delete') {
+      const keys = Object.keys(data);
+      const allowedKeys = new Set(['enrolledStudentIds', 'enrolledStudentsCount', 'updatedAt']);
+      if (keys.every(k => allowedKeys.has(k))) {
+        return { allowed: true };
+      }
+    }
+
+    if (baseCol === 'events' && op !== 'delete') {
+      const keys = Object.keys(data);
+      const allowedKeys = new Set(['participantIds', 'updatedAt']);
+      if (keys.every(k => allowedKeys.has(k))) {
+        return { allowed: true };
+      }
+    }
+
+    if (baseCol === 'polls' && op !== 'delete') {
+      const allowedKeys = new Set(['id', 'options', 'totalVotes', 'voterVotes', 'updatedAt']);
+      if (existing && Object.keys(data).every(k => allowedKeys.has(k) || JSON.stringify(data[k]) === JSON.stringify(existing[k]))) {
+        return {
+          allowed: true,
+          sanitizedData: {
+            options: data.options,
+            totalVotes: data.totalVotes,
+            voterVotes: data.voterVotes,
+            updatedAt: data.updatedAt || new Date().toISOString(),
+          },
+        };
+      }
+    }
+  }
+
+  if (session.role === 'supervisor') {
+    if (baseCol === 'supervisors' && op !== 'delete') {
+      if (
+        (session.supId && docId === session.supId) ||
+        existing?.userId === session.uid ||
+        data?.userId === session.uid
+      ) {
+        const { isDeleted: _d, ...safeSup } = data;
+        return { allowed: true, sanitizedData: safeSup };
+      }
+    }
+    if (baseCol === 'projects' && op !== 'delete' && session.supId) {
+      if (existing?.supervisorId === session.supId) {
+        return { allowed: true };
+      }
+    }
+    if (baseCol === 'polls' && op !== 'delete' && existing) {
+      return {
+        allowed: true,
+        sanitizedData: {
+          options: data.options,
+          totalVotes: data.totalVotes,
+          voterVotes: data.voterVotes,
+          updatedAt: data.updatedAt || new Date().toISOString(),
+        },
+      };
+    }
+  }
+
+  return { allowed: false, reason: 'Bu amal uchun ruxsatingiz yetarli emas.' };
 }
 
 function sendJson(res: any, status: number, payload: Record<string, any>) {
@@ -723,17 +1129,34 @@ export default async function handler(req: any, res: any) {
 
   const body = parseBody(req);
   const action = String(body.action || '').trim();
+  const session = verifyBearerToken(req.headers?.authorization);
 
   try {
     if (action === 'getDoc') {
       if (!isValidCollectionPath(body.collection) || !isValidDocId(body.id)) {
         return sendJson(res, 400, { ok: false, error: 'Invalid collection or id' });
       }
-      const docData = await getNeonDoc(body.collection.trim(), body.id.trim());
+      const col = body.collection.trim();
+      const docId = body.id.trim();
+      if (!canReadCollection(col, session, docId)) {
+        return sendJson(res, session ? 403 : 401, { ok: false, code: 'permission-denied', error: 'Ruxsat berilmadi.' });
+      }
+      const docData = await getNeonDoc(col, docId);
+      if (docData && session && !isAdminRole(session.role)) {
+        const baseCol = col.split('/')[0];
+        if (
+          (baseCol === 'clubEnrollments' || baseCol === 'eventRegistrations' || baseCol === 'scholarshipApplications') &&
+          session.role === 'student' &&
+          session.stuId &&
+          docData.studentId !== session.stuId
+        ) {
+          return sendJson(res, 403, { ok: false, code: 'permission-denied', error: 'Ruxsat berilmadi.' });
+        }
+      }
       return sendJson(res, 200, {
         ok: true,
         exists: Boolean(docData),
-        doc: docData,
+        doc: docData ? sanitizeDocForReader(col, docData, session, false) : null,
       });
     }
 
@@ -741,7 +1164,11 @@ export default async function handler(req: any, res: any) {
       if (!isValidCollectionPath(body.collection)) {
         return sendJson(res, 400, { ok: false, error: 'Invalid collection' });
       }
+      const col = body.collection.trim();
       const filters = sanitizeFilters(body.filters);
+      if (!canReadCollection(col, session, undefined, filters)) {
+        return sendJson(res, session ? 403 : 401, { ok: false, code: 'permission-denied', error: 'Ruxsat berilmadi.' });
+      }
       const orderBy = sanitizeOrders(body.orderBy);
       const limitCount =
         typeof body.limitCount === 'number' && Number.isFinite(body.limitCount) && body.limitCount > 0
@@ -749,12 +1176,13 @@ export default async function handler(req: any, res: any) {
           : undefined;
       const startAfterId = typeof body.startAfterId === 'string' && body.startAfterId ? body.startAfterId : undefined;
 
-      const docs = await queryNeonDocs(body.collection.trim(), {
+      const rawDocs = await queryNeonDocs(col, {
         filters,
         orderBy,
         limitCount,
         startAfterId,
       });
+      const docs = rawDocs.map(d => sanitizeDocForReader(col, d, session, true));
       return sendJson(res, 200, { ok: true, docs });
     }
 
@@ -762,8 +1190,12 @@ export default async function handler(req: any, res: any) {
       if (!isValidCollectionPath(body.collection)) {
         return sendJson(res, 400, { ok: false, error: 'Invalid collection' });
       }
+      const col = body.collection.trim();
       const filters = sanitizeFilters(body.filters);
-      const count = await countNeonDocs(body.collection.trim(), filters);
+      if (!canReadCollection(col, session, undefined, filters)) {
+        return sendJson(res, session ? 403 : 401, { ok: false, code: 'permission-denied', error: 'Ruxsat berilmadi.' });
+      }
+      const count = await countNeonDocs(col, filters);
       return sendJson(res, 200, { ok: true, count });
     }
 
@@ -771,10 +1203,21 @@ export default async function handler(req: any, res: any) {
       if (!isValidCollectionPath(body.collection) || !isValidDocId(body.id)) {
         return sendJson(res, 400, { ok: false, error: 'Invalid collection or id' });
       }
+      const col = body.collection.trim();
+      const docId = body.id.trim();
       const data = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
+      const existing = await getNeonDoc(col, docId);
+      const check = canWriteDoc(session, 'set', col, docId, data, existing);
+      if (!check.allowed) {
+        return sendJson(res, session ? 403 : 401, {
+          ok: false,
+          code: 'permission-denied',
+          error: check.reason || 'Ruxsat berilmadi.',
+        });
+      }
       const merge = Boolean(body.merge);
-      const saved = await upsertNeonDoc(body.collection.trim(), body.id.trim(), data, merge);
-      return sendJson(res, 200, { ok: true, doc: saved });
+      const saved = await upsertNeonDoc(col, docId, check.sanitizedData ?? data, merge);
+      return sendJson(res, 200, { ok: true, doc: sanitizeDocForReader(col, saved, session, false) });
     }
 
     if (action === 'updateDoc') {
@@ -788,19 +1231,41 @@ export default async function handler(req: any, res: any) {
         return sendJson(res, 404, { ok: false, code: 'not-found', error: 'Document not found' });
       }
       const data = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
-      const saved = await upsertNeonDoc(col, docId, data, true);
-      return sendJson(res, 200, { ok: true, doc: saved });
+      const check = canWriteDoc(session, 'update', col, docId, data, existing);
+      if (!check.allowed) {
+        return sendJson(res, session ? 403 : 401, {
+          ok: false,
+          code: 'permission-denied',
+          error: check.reason || 'Ruxsat berilmadi.',
+        });
+      }
+      const saved = await upsertNeonDoc(col, docId, check.sanitizedData ?? data, true);
+      return sendJson(res, 200, { ok: true, doc: sanitizeDocForReader(col, saved, session, false) });
     }
 
     if (action === 'deleteDoc') {
       if (!isValidCollectionPath(body.collection) || !isValidDocId(body.id)) {
         return sendJson(res, 400, { ok: false, error: 'Invalid collection or id' });
       }
-      await deleteNeonDoc(body.collection.trim(), body.id.trim());
+      const col = body.collection.trim();
+      const docId = body.id.trim();
+      const existing = await getNeonDoc(col, docId);
+      const check = canWriteDoc(session, 'delete', col, docId, {}, existing);
+      if (!check.allowed) {
+        return sendJson(res, session ? 403 : 401, {
+          ok: false,
+          code: 'permission-denied',
+          error: check.reason || 'Ruxsat berilmadi.',
+        });
+      }
+      await deleteNeonDoc(col, docId);
       return sendJson(res, 200, { ok: true });
     }
 
     if (action === 'batch') {
+      if (!session) {
+        return sendJson(res, 401, { ok: false, code: 'permission-denied', error: 'Tizimga kirish talab etiladi.' });
+      }
       const rawOps = Array.isArray(body.ops) ? body.ops : [];
       if (rawOps.length > 600) {
         return sendJson(res, 400, { ok: false, error: 'Batch size exceeds 600 limit' });
@@ -812,16 +1277,39 @@ export default async function handler(req: any, res: any) {
           return sendJson(res, 400, { ok: false, error: 'Invalid batch operation target' });
         }
         const kind = opItem.op === 'delete' ? 'delete' : opItem.op === 'update' ? 'update' : 'set';
-        cleanOps.push({
-          op: kind,
-          collection: opItem.collection.trim(),
-          id: opItem.id.trim(),
-          data:
-            opItem.data && typeof opItem.data === 'object' && !Array.isArray(opItem.data)
-              ? opItem.data
-              : {},
-          merge: opItem.merge,
-        });
+        const col = opItem.collection.trim();
+        const docId = opItem.id.trim();
+        const opData =
+          opItem.data && typeof opItem.data === 'object' && !Array.isArray(opItem.data)
+            ? opItem.data
+            : {};
+
+        if (!isAdminRole(session.role)) {
+          const existing = await getNeonDoc(col, docId);
+          const check = canWriteDoc(session, kind, col, docId, opData, existing);
+          if (!check.allowed) {
+            return sendJson(res, 403, {
+              ok: false,
+              code: 'permission-denied',
+              error: check.reason || 'Batch amaliga ruxsat berilmadi.',
+            });
+          }
+          cleanOps.push({
+            op: kind,
+            collection: col,
+            id: docId,
+            data: check.sanitizedData ?? opData,
+            merge: opItem.merge,
+          });
+        } else {
+          cleanOps.push({
+            op: kind,
+            collection: col,
+            id: docId,
+            data: opData,
+            merge: opItem.merge,
+          });
+        }
       }
       const count = await executeNeonBatch(cleanOps);
       return sendJson(res, 200, { ok: true, count });

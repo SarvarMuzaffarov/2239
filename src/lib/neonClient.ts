@@ -239,15 +239,66 @@ class DbClientError extends Error {
   }
 }
 
+const AUTH_TOKEN_KEY = 'iqtidorli_talabalar_auth_token_v1';
+
+export function getNeonAuthToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return sessionStorage.getItem(AUTH_TOKEN_KEY) || localStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setNeonAuthToken(token: string, persist?: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!token) {
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      return;
+    }
+    const shouldPersist =
+      typeof persist === 'boolean'
+        ? persist
+        : Boolean(localStorage.getItem(AUTH_TOKEN_KEY) && !sessionStorage.getItem(AUTH_TOKEN_KEY));
+    if (shouldPersist) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    } else {
+      sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearNeonAuthToken(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 async function callNeonApi<T = any>(payload: Record<string, any>): Promise<T> {
+  const token = getNeonAuthToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   let resp: Response;
   try {
     resp = await fetch('/api/db', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers,
       body: JSON.stringify(payload),
     });
   } catch (netErr: any) {
@@ -264,7 +315,9 @@ async function callNeonApi<T = any>(payload: Record<string, any>): Promise<T> {
   if (!resp.ok || !data?.ok) {
     const code =
       data?.code ||
-      (resp.status === 404
+      (resp.status === 401 || resp.status === 403
+        ? 'permission-denied'
+        : resp.status === 404
         ? 'not-found'
         : resp.status === 503
         ? 'unavailable'

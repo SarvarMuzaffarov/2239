@@ -145,7 +145,41 @@ let snapshotSiteFooterFallback: Record<string, any> | null = {
   workHours: 'Dushanba – Shanba, 09:00 – 18:00',
 };
 
+function offloadHeavyMediaFields(colName: AnyPublicCollection, rawDoc: Record<string, any>): Record<string, any> {
+  const docId = String(rawDoc?.id || '').trim();
+  if (!docId) return rawDoc;
+  const out: Record<string, any> = { ...rawDoc };
+
+  const hasDataFileUrl = typeof out.fileUrl === 'string' && out.fileUrl.startsWith('data:');
+  const hasInlineFileData = typeof out.fileDataUrl === 'string' && out.fileDataUrl.startsWith('data:');
+  if (hasDataFileUrl || hasInlineFileData) {
+    delete out.fileDataUrl;
+    const currentUrl = typeof out.fileUrl === 'string' ? out.fileUrl : '';
+    if (!currentUrl || currentUrl.startsWith('data:') || currentUrl.startsWith('local-cert-cache://')) {
+      out.fileUrl = `/api/media?col=${encodeURIComponent(colName)}&id=${encodeURIComponent(docId)}`;
+    }
+    out.hasFile = true;
+  } else if (typeof out.fileDataUrl === 'string' && out.fileDataUrl.length > 4096) {
+    delete out.fileDataUrl;
+  }
+
+  const avatarCandidate =
+    (typeof out.avatarUrl === 'string' && out.avatarUrl.startsWith('data:') ? out.avatarUrl : '') ||
+    (typeof out.photoURL === 'string' && out.photoURL.startsWith('data:') ? out.photoURL : '') ||
+    (typeof out.photoUrl === 'string' && out.photoUrl.startsWith('data:') ? out.photoUrl : '');
+
+  if (avatarCandidate) {
+    const mediaAvatarUrl = `/api/media?col=${encodeURIComponent(colName)}&id=${encodeURIComponent(docId)}&kind=avatar`;
+    if (typeof out.avatarUrl === 'string' && out.avatarUrl.startsWith('data:')) out.avatarUrl = mediaAvatarUrl;
+    if (typeof out.photoURL === 'string' && out.photoURL.startsWith('data:')) out.photoURL = mediaAvatarUrl;
+    if (typeof out.photoUrl === 'string' && out.photoUrl.startsWith('data:')) out.photoUrl = mediaAvatarUrl;
+  }
+
+  return out;
+}
+
 function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any>): Record<string, any> {
+  const lightDoc = offloadHeavyMediaFields(colName, doc);
   if (colName === 'students') {
     const {
       phone: _p,
@@ -153,7 +187,7 @@ function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any
       userId: _uid,
       email: _em,
       ...rest
-    } = doc;
+    } = lightDoc;
     return rest;
   }
   if (colName === 'supervisors') {
@@ -162,14 +196,14 @@ function sanitizePublicDoc(colName: AnyPublicCollection, doc: Record<string, any
       email: _em,
       userId: _uid,
       ...rest
-    } = doc;
+    } = lightDoc;
     return rest;
   }
   if (colName === 'projects' || colName === 'languageCertificates') {
-    const { studentPhone: _sp, phone: _p, ...rest } = doc;
+    const { studentPhone: _sp, phone: _p, ...rest } = lightDoc;
     return rest;
   }
-  return doc;
+  return lightDoc;
 }
 
 function ensureSnapshotSeeded() {

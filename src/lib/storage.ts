@@ -11,6 +11,7 @@ import {
   collection,
   deleteDoc,
   getDocs,
+  getNeonAuthToken,
   db,
 } from './neonClient';
 import { storage, firebaseConfig } from './firebase';
@@ -170,9 +171,13 @@ async function tryUploadToGoogleDrive(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+    const token = getNeonAuthToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
     const res = await fetch('/api/drive/upload', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       signal: controller.signal,
       body: JSON.stringify({
         fileName,
@@ -481,7 +486,7 @@ export async function resolvePdfUrl(fileUrl: string): Promise<string> {
       return `${window.location.origin}/api/drive/file/${encodeURIComponent(cleanId)}`;
     }
   }
-  if (fileUrl.startsWith('/api/drive/file/') && typeof window !== 'undefined') {
+  if ((fileUrl.startsWith('/api/drive/file/') || fileUrl.startsWith('/api/media')) && typeof window !== 'undefined') {
     return `${window.location.origin}${fileUrl}`;
   }
 
@@ -922,9 +927,12 @@ export async function cleanupStorageFile(fileUrl?: string, storagePath?: string)
   if (fileUrl && (fileUrl.startsWith('/api/drive/file/') || fileUrl.startsWith('gdrive://'))) {
     const fileId = fileUrl.split('/').pop()?.trim();
     if (fileId) {
+      const token = getNeonAuthToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       fetch('/api/drive/delete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ fileId }),
       }).catch(() => {});
     }

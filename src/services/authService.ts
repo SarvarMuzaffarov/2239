@@ -9,17 +9,18 @@ import {
   query,
   where,
   limit,
+  getNeonAuthToken,
+  setNeonAuthToken,
+  clearNeonAuthToken,
   db,
 } from '../lib/neonClient';
 import {
   hashPassword,
   generateSalt,
-  verifyPassword,
   normalizePhone,
   isValidUzbekPhone,
   formatUzbekPhone,
   validatePasswordStrength,
-  formatRemainingSeconds,
 } from '../lib/crypto';
 import { logAuditAction, notifyCollectionMutated } from './firestoreService';
 import { isValidDirection, canonicalizeDirection } from '../constants/directions';
@@ -72,75 +73,84 @@ export function refreshUserSessionActivity() {
   }
 }
 
-/**
- * Checks if a given phone number has exceeded failed attempts and is currently locked out
- */
-export async function checkLoginRateLimit(phone: string): Promise<LoginRateLimitInfo> {
-  const normalized = normalizePhone(phone);
-  if (!normalized) return { isLocked: false, remainingSeconds: 0, failedCount: 0 };
-  const docId = `phone_${normalized.replace(/\D/g, '')}`;
-
-  try {
-    const attemptDoc = await getDoc(doc(db, 'loginAttempts', docId));
-    if (attemptDoc.exists()) {
-      const data = attemptDoc.data();
-      const failedCount = Number(data.failedCount || 0);
-      if (data.lockedUntil) {
-        const lockTime = new Date(data.lockedUntil).getTime();
-        const diff = lockTime - Date.now();
-        if (diff > 0) {
-          return {
-            isLocked: true,
-            remainingSeconds: Math.ceil(diff / 1000),
-            failedCount,
-          };
-        }
-      }
-      return { isLocked: false, remainingSeconds: 0, failedCount };
-    }
-  } catch (err) {
-    console.warn('Error checking login rate limit:', err);
+async function callAuthEndpoint<T = any>(
+  payload: Record<string, any>,
+  bearerToken?: string
+): Promise<{ status: number; data: T & { ok?: boolean; error?: string } }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
   }
+  const resp = await fetch('/api/auth', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  let data: any = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = {};
+  }
+  return { status: resp.status, data: data || {} };
+}
+
+/**
+ * Rate limit state is checked authoritatively on the server during /api/auth login.
+ */
+export async function checkLoginRateLimit(_phone: string): Promise<LoginRateLimitInfo> {
   return { isLocked: false, remainingSeconds: 0, failedCount: 0 };
 }
 
-export async function getCurrentStoredUser(): Promise<UserAccount | null> {
-  const raw = localStorage.getItem(SESSION_KEY);
-  if (!raw) return null;
+export async function verifyStoredSessionWithServer(): Promise<
+  | { status: 'ok'; user: UserAccount }
+  | { status: 'invalid' }
+  | { status: 'offline' }
+> {
+  const cached = getCurrentUserSession();
+  const token = getNeonAuthToken();
+  if (!cached || !token) {
+    return { status: 'invalid' };
+  }
   try {
-    const cached = JSON.parse(raw) as UserAccount;
-
-    // Verify session expiry
-    if (isSessionExpired(cached)) {
-      localStorage.removeItem(SESSION_KEY);
-      return null;
+    const { status, data } = await callAuthEndpoint<{ user?: UserAccount; token?: string }>(
+      { action: 'me' },
+      token
+    );
+    if (status === 401 || status === 403) {
+      clearUserSession();
+      return { status: 'invalid' };
     }
-
-    // Verify latest status directly from Firestore
-    const userDoc = await getDoc(doc(db, 'users', cached.id));
-    if (userDoc.exists()) {
-      const fresh = { id: userDoc.id, ...userDoc.data() } as UserAccount;
-      if (!fresh.isActive || fresh.isDeleted) {
-        localStorage.removeItem(SESSION_KEY);
-        return null;
-      }
-      // Refresh session activity
-      fresh.sessionStartedAt = cached.sessionStartedAt || Date.now();
-      fresh.sessionLastActiveAt = Date.now();
-      saveUserSession(fresh);
-      return fresh;
+    if (status >= 200 && status < 300 && data?.ok && data.user) {
+      const fresh: UserAccount = {
+        ...cached,
+        ...data.user,
+        sessionStartedAt: cached.sessionStartedAt || Date.now(),
+        sessionLastActiveAt: Date.now(),
+      };
+      saveUserSession(fresh, undefined, data.token || token);
+      return { status: 'ok', user: fresh };
     }
-    localStorage.removeItem(SESSION_KEY);
-    return null;
-  } catch (err) {
-    console.error('Session retrieval error:', err);
-    localStorage.removeItem(SESSION_KEY);
-    return null;
+    return { status: 'offline' };
+  } catch {
+    return { status: 'offline' };
   }
 }
 
-export function saveUserSession(user: UserAccount, rememberMe: boolean = false) {
-  // Never save hash/salt in storage, attach security timestamps
+export async function getCurrentStoredUser(): Promise<UserAccount | null> {
+  const cached = getCurrentUserSession();
+  if (!cached) return null;
+
+  const verified = await verifyStoredSessionWithServer();
+  if (verified.status === 'ok') return verified.user;
+  if (verified.status === 'invalid') return null;
+  return cached;
+}
+
+export function saveUserSession(user: UserAccount, rememberMe?: boolean, token?: string) {
   const now = Date.now();
   const sanitized: UserAccount = {
     ...user,
@@ -150,18 +160,31 @@ export function saveUserSession(user: UserAccount, rememberMe: boolean = false) 
     sessionLastActiveAt: now,
   };
   const str = JSON.stringify(sanitized);
-  if (rememberMe) {
+  const existingLocal = Boolean(localStorage.getItem(SESSION_KEY) && !sessionStorage.getItem(SESSION_KEY));
+  const useLocal = typeof rememberMe === 'boolean' ? rememberMe : existingLocal;
+
+  if (useLocal) {
     localStorage.setItem(SESSION_KEY, str);
     sessionStorage.removeItem(SESSION_KEY);
   } else {
     sessionStorage.setItem(SESSION_KEY, str);
     localStorage.removeItem(SESSION_KEY);
   }
+
+  if (token) {
+    setNeonAuthToken(token, useLocal);
+  } else {
+    const curToken = getNeonAuthToken();
+    if (curToken) {
+      setNeonAuthToken(curToken, useLocal);
+    }
+  }
 }
 
 export function clearUserSession() {
   localStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(SESSION_KEY);
+  clearNeonAuthToken();
 }
 
 /**
@@ -172,21 +195,18 @@ export async function checkSystemHasSuperAdmin(): Promise<boolean> {
     return true;
   }
   try {
-    const q = query(
-      collection(db, 'users'),
-      where('role', '==', 'superAdmin'),
-      where('isDeleted', '!=', true),
-      limit(1)
-    );
-    const snap = await getDocs(q);
-    return !snap.empty;
+    const { status, data } = await callAuthEndpoint<{ exists?: boolean }>({ action: 'checkSuperAdmin' });
+    if (status >= 200 && status < 300 && data?.ok) {
+      return Boolean(data.exists);
+    }
   } catch {
-    return offlineStore.hasSuperAdmin();
+    // ignore network error
   }
+  return offlineStore.hasSuperAdmin();
 }
 
 /**
- * First-time initialization of Super Admin safely.
+ * First-time initialization of Super Admin safely via server endpoint.
  */
 export async function initializeFirstSuperAdmin(data: {
   fullName: string;
@@ -203,49 +223,24 @@ export async function initializeFirstSuperAdmin(data: {
     throw new Error("Parol xavfsizlik talablariga javob bermaydi: " + pwdCheck.errors.join(' '));
   }
 
-  // Double check no superAdmin exists yet
-  const exists = await checkSystemHasSuperAdmin();
-  if (exists) {
-    throw new Error("Tizimda Super Admin allaqachon mavjud. Yangi adminni faqat Super Admin yaratishi mumkin.");
-  }
-
-  const salt = generateSalt();
-  const passwordHash = await hashPassword(data.password, salt);
-
-  const userRef = doc(collection(db, 'users'));
-  const superAdminUser: UserAccount = {
-    id: userRef.id,
-    phone: normalized,
-    passwordHash,
-    salt,
-    role: 'superAdmin',
+  const { data: res } = await callAuthEndpoint<{ user?: UserAccount; token?: string }>({
+    action: 'initSuperAdmin',
     fullName: data.fullName.trim(),
-    isActive: true,
-    createdAt: new Date().toISOString(),
-  };
+    phone: normalized,
+    password: data.password,
+  });
 
-  offlineStore.saveItem('users', superAdminUser);
-
-  try {
-    await setDoc(userRef, superAdminUser);
-  } catch (err) {
-    console.warn('Firestore superAdmin write note:', err);
+  if (!res?.ok || !res.user || !res.token) {
+    throw new Error(res?.error || 'Super Admin yaratishda server xatoligi yuz berdi.');
   }
 
-  await logAuditAction(
-    { id: superAdminUser.id, fullName: superAdminUser.fullName, role: 'superAdmin' },
-    "Super Admin dastlabki sozlandi",
-    'users',
-    superAdminUser.id,
-    `Bosh Super Admin muvaffaqiyatli ro'yxatdan o'tdi.`
-  );
-
-  saveUserSession(superAdminUser);
-  return superAdminUser;
+  offlineStore.saveItem('users', res.user);
+  saveUserSession(res.user, false, res.token);
+  return res.user;
 }
 
 /**
- * Student Registration
+ * Student Registration (server-side verified with signed session token)
  */
 export async function registerStudent(data: {
   fullName: string;
@@ -289,35 +284,12 @@ export async function registerStudent(data: {
     throw new Error("Parol xavfsizlik talablariga javob bermaydi: " + pwdCheck.errors.join(' '));
   }
 
-  // Check unique phone number
-  const qPhone = query(collection(db, 'users'), where('phone', '==', normalized), limit(1));
-  const snap = await getDocs(qPhone);
-  if (!snap.empty) {
-    throw new Error("Bu telefon raqam allaqachon ro'yxatdan o'tgan. Iltimos, tizimga kiring.");
-  }
-
-  const salt = generateSalt();
-  const passwordHash = await hashPassword(data.password, salt);
-
-  const userRef = doc(collection(db, 'users'));
-  const studentRef = doc(collection(db, 'students'));
-
-  const nowIso = new Date().toISOString();
-  const userAccount: UserAccount = {
-    id: userRef.id,
-    phone: normalized,
-    passwordHash,
-    salt,
-    role: 'student',
-    fullName: data.fullName.trim(),
-    isActive: true,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-
-  const studentProfile: StudentProfile = {
-    id: studentRef.id,
-    userId: userRef.id,
+  const { data: res } = await callAuthEndpoint<{
+    user?: UserAccount;
+    student?: StudentProfile;
+    token?: string;
+  }>({
+    action: 'registerStudent',
     fullName: data.fullName.trim(),
     phone: normalized,
     course: Number(data.course),
@@ -325,30 +297,18 @@ export async function registerStudent(data: {
     facultyOrField: canonicalFaculty,
     supervisorId: data.supervisorId || '',
     customSupervisorName: data.customSupervisorName?.trim() || '',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
+    password: data.password,
+  });
 
-  offlineStore.saveItem('users', userAccount);
-  offlineStore.saveItem('students', studentProfile);
-
-  try {
-    await setDoc(userRef, userAccount);
-    await setDoc(studentRef, studentProfile);
-  } catch (err) {
-    console.warn('Firestore registerStudent write note (saved locally):', err);
+  if (!res?.ok || !res.user || !res.student || !res.token) {
+    throw new Error(res?.error || "Ro'yxatdan o'tishda server xatoligi yuz berdi.");
   }
 
-  await logAuditAction(
-    { id: userAccount.id, fullName: userAccount.fullName, role: 'student' },
-    "Talaba ro'yxatdan o'tdi",
-    'students',
-    studentProfile.id,
-    `Yangi talaba mustaqil ro'yxatdan o'tdi: ${data.fullName}`
-  );
-
-  saveUserSession(userAccount);
-  return { user: userAccount, student: studentProfile };
+  offlineStore.saveItem('users', res.user);
+  offlineStore.saveItem('students', res.student);
+  notifyCollectionMutated('students');
+  saveUserSession(res.user, false, res.token);
+  return { user: res.user, student: res.student };
 }
 
 /**
@@ -496,221 +456,31 @@ export async function loginWithPhone(
   rememberMe: boolean = false
 ): Promise<UserAccount> {
   const normalized = normalizePhone(phone);
-  if (!normalized) {
-    throw new Error("Telefon raqami kiritilmadi.");
+  if (!normalized || normalized === '+') {
+    throw new Error('Telefon raqami kiritilmadi.');
   }
   if (!password) {
-    throw new Error("Parol kiritilmadi.");
+    throw new Error('Parol kiritilmadi.');
   }
 
-  // 1. Check rate limit
-  const rateLimit = await checkLoginRateLimit(normalized);
-  if (rateLimit.isLocked) {
-    throw new Error(
-      `Xavfsizlik himoyasi: ketma-ket ${MAX_FAILED_LOGIN_ATTEMPTS} marta noto‘g‘ri parol kiritilgani sababli ushbu hisobga kirish vaqtincha to‘xtatildi. Qayta urinish uchun ${formatRemainingSeconds(rateLimit.remainingSeconds)} kuting.`
-    );
-  }
-
-  const docId = `phone_${normalized.replace(/\D/g, '')}`;
-
-  let user: UserAccount | null = null;
-
-  // Try Firestore first
+  let res: { status: number; data: { ok?: boolean; user?: UserAccount; token?: string; error?: string } };
   try {
-    const q = query(collection(db, 'users'), where('phone', '==', normalized), limit(1));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      const userDoc = snap.docs[0];
-      user = { id: userDoc.id, ...userDoc.data() } as UserAccount;
-    }
-  } catch (firestoreErr) {
-    console.warn('Firestore login lookup note (falling back to local store):', firestoreErr);
-  }
-
-  // Fallback to offline store (and prefer fresher local credentials after recent password reset)
-  const offlineUser = offlineStore.findUserByPhone(normalized);
-  if (!user && offlineUser) {
-    user = { ...offlineUser };
-  } else if (user && offlineUser && offlineUser.id === user.id && offlineUser.updatedAt && user.updatedAt) {
-    const offMs = Date.parse(offlineUser.updatedAt);
-    const fsMs = Date.parse(user.updatedAt);
-    if (Number.isFinite(offMs) && Number.isFinite(fsMs) && offMs > fsMs) {
-      user = {
-        ...user,
-        salt: offlineUser.salt,
-        passwordHash: offlineUser.passwordHash,
-        updatedAt: offlineUser.updatedAt,
-      };
-    }
-  }
-
-  if (!user) {
-    // Record failed attempt to prevent user enumeration attacks
-    let currentFailed = 1;
-    try {
-      const attemptSnap = await getDoc(doc(db, 'loginAttempts', docId));
-      currentFailed = attemptSnap.exists() ? Number(attemptSnap.data()?.failedCount || 0) + 1 : 1;
-      let lockedUntil: string | null = null;
-      if (currentFailed >= MAX_FAILED_LOGIN_ATTEMPTS) {
-        lockedUntil = new Date(Date.now() + LOGIN_LOCKOUT_DURATION_MS).toISOString();
-      }
-      await setDoc(doc(db, 'loginAttempts', docId), {
-        phone: normalized,
-        failedCount: currentFailed,
-        lockedUntil,
-        lastFailedAt: new Date().toISOString(),
-      });
-    } catch {
-      // non-fatal
-    }
-
-    if (currentFailed >= MAX_FAILED_LOGIN_ATTEMPTS) {
-      throw new Error(
-        `Ketma-ket ${MAX_FAILED_LOGIN_ATTEMPTS} marta noto‘g‘ri ma’lumot kiritildi! Xavfsizlik yuzasidan tizimga kirish 15 daqiqaga bloklandi.`
-      );
-    }
-    const remaining = MAX_FAILED_LOGIN_ATTEMPTS - currentFailed;
-    throw new Error(
-      `Telefon raqami yoki parol noto‘g‘ri. (Xavfsizlik ogohlantirishi: yana ${remaining} ta urinish qoldi)`
-    );
-  }
-
-  // Auto-sync status if user was restored in student/supervisor registry
-  if (user.isDeleted) {
-    try {
-      if (user.role === 'student') {
-        const qStudent = query(collection(db, 'students'), where('phone', '==', normalized), limit(1));
-        const sSnap = await getDocs(qStudent);
-        if (!sSnap.empty) {
-          const sData = sSnap.docs[0].data();
-          if (!sData.isDeleted) {
-            user.isDeleted = false;
-            user.isActive = true;
-          }
-        }
-      } else if (user.role === 'supervisor') {
-        const qSup = query(collection(db, 'supervisors'), where('phone', '==', normalized), limit(1));
-        const supSnap = await getDocs(qSup);
-        if (!supSnap.empty) {
-          const supData = supSnap.docs[0].data();
-          if (!supData.isDeleted) {
-            user.isDeleted = false;
-            user.isActive = true;
-          }
-        }
-      }
-    } catch (syncErr) {
-      console.warn('Status sync check failed:', syncErr);
-    }
-  }
-
-  if (user.isActive === false || user.isDeleted) {
-    throw new Error("Ushbu hisob ma'muriyat tomonidan vaqtincha bloklangan yoki o‘chirilgan.");
-  }
-
-  let valid = false;
-  if (user.passwordHash && user.salt) {
-    try {
-      valid = await verifyPassword(password, user.salt, user.passwordHash);
-    } catch {}
-  } else {
-    // Uninitialized legacy user: check initial role password and immediately hash it upon success
-    let matchesInitial = false;
-    if ((user.role === 'superAdmin' || user.role === 'admin') && (password === 'Admin2024!' || password === 'admin123')) {
-      matchesInitial = true;
-    } else if (user.role === 'supervisor' && (password === 'Rahbar2024!' || password === 'rahbar123')) {
-      matchesInitial = true;
-    } else if (user.role === 'student' && (password === 'Talaba2024!' || password === 'Magistr2024!' || password === 'talaba123')) {
-      matchesInitial = true;
-    }
-
-    if (matchesInitial) {
-      valid = true;
-      try {
-        const newSalt = generateSalt();
-        const newHash = await hashPassword(password, newSalt);
-        user.salt = newSalt;
-        user.passwordHash = newHash;
-        offlineStore.saveItem('users', { id: user.id, salt: newSalt, passwordHash: newHash });
-        await setDoc(doc(db, 'users', user.id), { salt: newSalt, passwordHash: newHash }, { merge: true }).catch(() => {});
-      } catch (hashErr) {
-        console.warn('Initial password auto-hash note:', hashErr);
-      }
-    }
-  }
-
-  if (!valid) {
-    let currentFailed = 1;
-    try {
-      const attemptSnap = await getDoc(doc(db, 'loginAttempts', docId));
-      currentFailed = attemptSnap.exists() ? Number(attemptSnap.data()?.failedCount || 0) + 1 : 1;
-      let lockedUntil: string | null = null;
-
-      if (currentFailed >= MAX_FAILED_LOGIN_ATTEMPTS) {
-        lockedUntil = new Date(Date.now() + LOGIN_LOCKOUT_DURATION_MS).toISOString();
-        await logAuditAction(
-          { id: user.id, fullName: user.fullName, role: user.role },
-          "Xavfsizlik ogohlantirishi: Hisob bloklandi",
-          'users',
-          user.id,
-          `Ketma-ket 5 marta noto'g'ri parol terildi. Brute-force himoyasi faollashdi (15 daqiqa blok).`
-        );
-      }
-
-      await setDoc(doc(db, 'loginAttempts', docId), {
-        phone: normalized,
-        failedCount: currentFailed,
-        lockedUntil,
-        lastFailedAt: new Date().toISOString(),
-      });
-    } catch {
-      // non-fatal
-    }
-
-    if (currentFailed >= MAX_FAILED_LOGIN_ATTEMPTS) {
-      throw new Error(
-        `Ketma-ket 5 marta noto‘g‘ri parol kiritildi! Xavfsizlik yuzasidan hisobga kirish 15 daqiqaga bloklandi.`
-      );
-    }
-    const remaining = MAX_FAILED_LOGIN_ATTEMPTS - currentFailed;
-    throw new Error(
-      `Telefon raqami yoki parol noto‘g‘ri. (Xavfsizlik ogohlantirishi: yana ${remaining} ta urinish qoldi)`
-    );
-  }
-
-  // Password is valid - reset failed attempts
-  try {
-    await deleteDoc(doc(db, 'loginAttempts', docId));
-  } catch {
-    // non-fatal
-  }
-
-  // Update lastLoginAt locally and in Firestore
-  const nowIso = new Date().toISOString();
-  user.lastLoginAt = nowIso;
-  user.updatedAt = nowIso;
-  offlineStore.saveItem('users', user);
-
-  try {
-    await updateDoc(doc(db, 'users', user.id), {
-      lastLoginAt: nowIso,
-      updatedAt: nowIso,
+    res = await callAuthEndpoint<{ user?: UserAccount; token?: string }>({
+      action: 'login',
+      phone: normalized,
+      password,
     });
   } catch {
-    // non-fatal
+    throw new Error("Server bilan bog'lanishda xatolik. Internet ulanishingizni tekshiring.");
   }
 
-  // Save session with activity timestamps
-  saveUserSession(user, rememberMe);
+  if (!res.data?.ok || !res.data.user || !res.data.token) {
+    throw new Error(res.data?.error || "Telefon raqami yoki parol noto'g'ri.");
+  }
 
-  await logAuditAction(
-    { id: user.id, fullName: user.fullName, role: user.role },
-    "Tizimga kirildi",
-    'users',
-    user.id,
-    `Foydalanuvchi tizimga muvaffaqiyatli kirdi.`
-  );
-
+  const user = res.data.user;
+  offlineStore.saveItem('users', user);
+  saveUserSession(user, rememberMe, res.data.token);
   return user;
 }
 
@@ -884,6 +654,12 @@ export async function createSupervisorAccount(
 export const checkSuperAdminExists = checkSystemHasSuperAdmin;
 
 export function getCurrentUserSession(): UserAccount | null {
+  if (!getNeonAuthToken()) {
+    localStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(SESSION_KEY);
+    return null;
+  }
+
   // 1. Check sessionStorage first (tab/browser session)
   const sessionRaw = sessionStorage.getItem(SESSION_KEY);
   if (sessionRaw) {
@@ -893,6 +669,7 @@ export function getCurrentUserSession(): UserAccount | null {
         return cached;
       }
       sessionStorage.removeItem(SESSION_KEY);
+      clearNeonAuthToken();
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
     }
@@ -907,6 +684,7 @@ export function getCurrentUserSession(): UserAccount | null {
         return cached;
       }
       localStorage.removeItem(SESSION_KEY);
+      clearNeonAuthToken();
     } catch {
       localStorage.removeItem(SESSION_KEY);
     }

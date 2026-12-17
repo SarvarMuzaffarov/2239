@@ -454,7 +454,7 @@ export const TrashRecoveryView: React.FC<Props> = ({
       setIsConfirmChecked(false);
 
       setMsg({
-        text: `Chiqindilar qutisi muvaffaqiyatli butunlay bo‘shatildi! Jami ${deletedCount} ta yozuv Firestore bazasidan qaytarib bo'lmas darajada o'chirildi.`,
+        text: `Chiqindilar qutisi muvaffaqiyatli butunlay bo‘shatildi! Jami ${deletedCount} ta yozuv ma'lumotlar bazasidan qaytarib bo'lmas darajada o'chirildi.`,
         type: 'success',
       });
       onRefresh();
@@ -517,7 +517,7 @@ export const TrashRecoveryView: React.FC<Props> = ({
               disabled={trashItems.length === 0 || isProcessing}
               onClick={() => openEmptyTrashModal(selectedCategory !== 'all' ? 'filtered' : 'all')}
               className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white shadow-xs transition-all flex items-center gap-2 cursor-pointer"
-              title="Chiqindi qutisidagi ma'lumotlarni Firestore bazasidan butunlay tozalash"
+              title="Chiqindi qutisidagi ma'lumotlarni ma'lumotlar bazasidan butunlay tozalash"
             >
               <Trash2 className="w-4 h-4" />
               <span>Chiqindi qutisini butunlay bo‘shatish</span>
@@ -840,7 +840,7 @@ export const TrashRecoveryView: React.FC<Props> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed mb-4">
-              Haqiqatan ham <strong className="text-slate-900 font-bold">"{itemToDeletePermanently.title}"</strong> ({itemToDeletePermanently.categoryLabel}) yozuvini Firestore bazasidan butunlay tozalamoqchimisiz?
+              Haqiqatan ham <strong className="text-slate-900 font-bold">"{itemToDeletePermanently.title}"</strong> ({itemToDeletePermanently.categoryLabel}) yozuvini ma'lumotlar bazasidan butunlay tozalamoqchimisiz?
             </p>
 
             <div className="flex items-center justify-end gap-2.5">
@@ -1004,7 +1004,7 @@ export const TrashRecoveryView: React.FC<Props> = ({
                 <span>Qaytarib bo‘lmas amal!</span>
               </div>
               <p className="leading-relaxed">
-                Ushbu amal tanlangan barcha ma’lumotlarni Firestore ma’lumotlar bazasidan butunlay tozalaydi. Ushbu yozuvlarni keyinchalik qayta tiklashning umuman iloji bo‘lmaydi.
+                Ushbu amal tanlangan barcha ma’lumotlarni ma’lumotlar bazasidan butunlay tozalaydi. Ushbu yozuvlarni keyinchalik qayta tiklashning umuman iloji bo‘lmaydi.
               </p>
             </div>
 

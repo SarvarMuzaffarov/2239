@@ -8,6 +8,8 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import telegramResetHandler, { startTelegramPolling } from './api/telegram/reset.ts';
 import publicFeedHandler from './api/public-feed.ts';
 import dbHandler from './api/db.ts';
+import authHandler from './api/auth.ts';
+import mediaHandler from './api/media.ts';
 
 dotenv.config();
 
@@ -376,6 +378,44 @@ async function startServer() {
     driveCacheBytes += entry.buffer.byteLength;
   }
 
+  function getExpressSessionSecret(): string {
+    const explicit = String(process.env.SESSION_SECRET || '').trim();
+    if (explicit) return explicit;
+    const dbUrl = String(
+      process.env.DATABASE_URL ||
+        process.env.POSTGRES_URL ||
+        process.env.GOOGLE_DRIVE_SECRET ||
+        'iqtidor-fallback-dev-secret'
+    ).trim();
+    return crypto.createHmac('sha256', dbUrl).update('iqtidor-session-key-v1').digest('hex');
+  }
+
+  function verifyExpressBearerToken(authHeader: string | undefined): { uid: string; role: string } | null {
+    const raw = String(authHeader || '').trim();
+    if (!raw.toLowerCase().startsWith('bearer ')) return null;
+    const token = raw.slice(7).trim();
+    const dotIdx = token.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const payloadB64 = token.slice(0, dotIdx);
+    const sigB64 = token.slice(dotIdx + 1);
+    if (!payloadB64 || !sigB64) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', getExpressSessionSecret())
+      .update(payloadB64)
+      .digest('base64url');
+    const a = Buffer.from(sigB64);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+      if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.role !== 'string') return null;
+      if (typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+      return { uid: parsed.uid, role: parsed.role };
+    } catch {
+      return null;
+    }
+  }
+
   // Google Drive integration status
   app.get('/api/drive/status', (req, res) => {
     res.json({
@@ -386,6 +426,10 @@ async function startServer() {
 
   // Upload PDF/image directly to personal Google Drive via Apps Script proxy
   app.post('/api/drive/upload', async (req, res) => {
+    const session = verifyExpressBearerToken(req.headers.authorization);
+    if (!session) {
+      return res.status(401).json({ ok: false, code: 'unauthorized', error: 'Fayl yuklash uchun tizimga kiring.' });
+    }
     if (!driveScriptUrl) {
       return res.json({
         ok: false,
@@ -507,6 +551,10 @@ async function startServer() {
 
   // Delete (trash) a file from Google Drive
   app.post('/api/drive/delete', async (req, res) => {
+    const session = verifyExpressBearerToken(req.headers.authorization);
+    if (!session) {
+      return res.status(401).json({ ok: false, error: 'Ruxsat yo‘q.' });
+    }
     if (!driveScriptUrl) {
       return res.json({ ok: false, skipped: true });
     }
@@ -989,8 +1037,14 @@ async function startServer() {
   // Telegram bot password recovery endpoint (strictly Student & Supervisor only)
   app.all('/api/telegram/reset', (req, res) => telegramResetHandler(req, res));
 
-  // Shared cached public feed endpoint (eliminates per-visitor Firestore reads)
+  // Shared cached public feed endpoint (eliminates per-visitor DB reads & heavy blobs)
   app.all('/api/public-feed', (req, res) => publicFeedHandler(req, res));
+
+  // On-demand media delivery endpoint (serves PDFs & avatars lazily outside feed JSON)
+  app.all('/api/media', (req, res) => mediaHandler(req, res));
+
+  // Server-side authentication & HMAC Bearer session endpoint
+  app.all('/api/auth', (req, res) => authHandler(req, res));
 
   // Neon PostgreSQL database RPC endpoint
   app.all('/api/db', (req, res) => dbHandler(req, res));
