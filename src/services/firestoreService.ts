@@ -68,14 +68,14 @@ export interface SubscriptionScope {
   supervisorId?: string;
 }
 
-const DELTA_SYNC_PREFIX = 'iqtidor_delta_v2_';
-const COOLDOWN_SYNC_PREFIX = 'iqtidor_cool_v2_';
+const DELTA_SYNC_PREFIX = 'iqtidor_delta_v3_';
+const COOLDOWN_SYNC_PREFIX = 'iqtidor_cool_v3_';
 const DELTA_OVERLAP_MS = 5 * 60 * 1000; // 5 minute safety overlap
-const MAX_DELTA_AGE_MS = 14 * 24 * 60 * 60 * 1000; // Periodic full resync every 14 days
-const DEFAULT_SYNC_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes cooldown between collection reads
-const CATALOG_SYNC_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes cooldown for low-churn catalogs
-const PUBLIC_FEED_CLIENT_TTL_MS = 5 * 60 * 1000; // 5 min client-side dedupe for /api/public-feed
-const LEADERBOARD_COOLDOWN_MS = 60 * 1000; // 60s cooldown per olympiad leaderboard
+const MAX_DELTA_AGE_MS = 24 * 60 * 60 * 1000; // Periodic full resync every 24h
+const DEFAULT_SYNC_COOLDOWN_MS = 15 * 1000; // 15s cooldown on Neon
+const CATALOG_SYNC_COOLDOWN_MS = 30 * 1000; // 30s cooldown for low-churn catalogs on Neon
+const PUBLIC_FEED_CLIENT_TTL_MS = 15 * 1000; // 15s client-side dedupe for /api/public-feed
+const LEADERBOARD_COOLDOWN_MS = 15 * 1000; // 15s cooldown per olympiad leaderboard
 
 const inFlightCollectionSyncs = new Map<string, Promise<void>>();
 const lastLeaderboardFetchById = new Map<string, number>();
@@ -146,34 +146,20 @@ export function clearAllSyncCooldowns(): void {
   }
 }
 
-const SNAPSHOT_SEEDED_COLLECTIONS = new Set([
-  'users',
-  'students',
-  'supervisors',
-  'projects',
-  'achievements',
-  'certificates',
-  'languageCertificates',
-  'events',
-  'announcements',
-  'auditLogs',
-]);
-const SNAPSHOT_BASELINE_OVERLAP_ISO = '2026-09-28T00:00:00.000Z';
-
 function getDeltaLastSync(collectionName: string, scopeKey: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(`${DELTA_SYNC_PREFIX}${collectionName}_${scopeKey}`);
     if (!raw) {
-      return SNAPSHOT_SEEDED_COLLECTIONS.has(collectionName) ? SNAPSHOT_BASELINE_OVERLAP_ISO : null;
+      return null;
     }
     const ms = Date.parse(raw);
     if (!Number.isFinite(ms) || Date.now() - ms > MAX_DELTA_AGE_MS) {
-      return SNAPSHOT_SEEDED_COLLECTIONS.has(collectionName) ? SNAPSHOT_BASELINE_OVERLAP_ISO : null;
+      return null;
     }
     return new Date(Math.max(0, ms - DELTA_OVERLAP_MS)).toISOString();
   } catch {
-    return SNAPSHOT_SEEDED_COLLECTIONS.has(collectionName) ? SNAPSHOT_BASELINE_OVERLAP_ISO : null;
+    return null;
   }
 }
 
@@ -296,6 +282,7 @@ function subscribeDeltaCooldown<T>(opts: {
             return;
           }
         }
+        const isFullUnfilteredSync = !opts.buildQuery && !getDeltaLastSync(opts.collectionName, opts.scopeKey);
         const fsQuery = opts.buildQuery
           ? opts.buildQuery()
           : buildUnfilteredDeltaQuery(opts.collectionName, opts.scopeKey);
@@ -305,7 +292,7 @@ function subscribeDeltaCooldown<T>(opts: {
           snapshot.forEach((docSnap: any) => {
             list.push({ id: docSnap.id, ...docSnap.data() });
           });
-          offlineStore.syncFromFirestore(opts.collectionName, list);
+          offlineStore.syncFromFirestore(opts.collectionName, list, isFullUnfilteredSync);
         } else if (opts.onEmptyAfterSync) {
           opts.onEmptyAfterSync();
         }
@@ -383,11 +370,12 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
       const initializedSet = new Set<string>(
         Array.isArray(data.initializedCollections) ? data.initializedCollections : []
       );
+      const replaceAuthoritative = !data.fallback;
 
       for (const col of primaryCols) {
         const items = Array.isArray(data[col]) ? data[col] : [];
-        if (items.length > 0) {
-          offlineStore.syncFromFirestore(col, items);
+        if (items.length > 0 || (replaceAuthoritative && initializedSet.has(col))) {
+          offlineStore.syncFromFirestore(col, items, replaceAuthoritative);
         }
         if (items.length > 0 || initializedSet.has(col)) {
           markCooldownSynced(col, 'all', true);
@@ -396,9 +384,9 @@ export async function syncPublicFeedFromServer(forceRefresh = false): Promise<Pu
 
       for (const col of catalogCols) {
         const items = Array.isArray(data[col]) ? data[col] : [];
-        if (initializedSet.has(col) && items.length > 0) {
-          offlineStore.syncFromFirestore(col, items);
-          // Mark cooldowns for unstripped/student-safe public catalog slices so login doesn't re-query Firestore
+        if (initializedSet.has(col) && (items.length > 0 || replaceAuthoritative)) {
+          offlineStore.syncFromFirestore(col, items, replaceAuthoritative);
+          // Mark cooldowns for unstripped/student-safe public catalog slices so login doesn't re-query unnecessarily
           if (col === 'supervisors') {
             markCooldownSynced('supervisors', 'all', true);
             markCooldownSynced('supervisors', 'student', true);

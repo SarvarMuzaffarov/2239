@@ -404,27 +404,44 @@ class OfflineStore {
     }
   }
 
-  public syncFromFirestore<K extends CollectionKey>(key: K, firestoreItems: any[]) {
+  public syncFromFirestore<K extends CollectionKey>(key: K, firestoreItems: any[], replaceAll = false) {
     if (!firestoreItems || !Array.isArray(firestoreItems)) return;
     this.liveUpdatedCols.add(key);
     const current = this.data[key] as any[];
     const map = new Map<string, any>();
 
-    // Current items first (skipping permanently deleted)
-    for (const item of current) {
-      if (item && item.id && !this.permanentlyDeletedIds.has(item.id)) {
-        map.set(item.id, item);
+    if (replaceAll) {
+      const existingMap = new Map<string, any>();
+      for (const item of current) {
+        if (item && item.id) existingMap.set(item.id, item);
       }
-    }
-    // Overlay fresh firestore items
-    for (const item of firestoreItems) {
-      if (item && item.id && !this.permanentlyDeletedIds.has(item.id)) {
-        const local = map.get(item.id);
-        // If locally marked soft deleted, preserve soft delete unless explicitly restored remotely
-        if (local?.isDeleted && !item.isDeleted && !item.restoredAt) {
-          map.set(item.id, { ...local, ...item, isDeleted: true, deletedAt: local.deletedAt || new Date().toISOString() });
-        } else {
-          map.set(item.id, { ...(local || {}), ...item });
+      for (const item of firestoreItems) {
+        if (item && item.id && !this.permanentlyDeletedIds.has(item.id)) {
+          const local = existingMap.get(item.id);
+          if (local?.isDeleted && !item.isDeleted && !item.restoredAt) {
+            map.set(item.id, { ...local, ...item, isDeleted: true, deletedAt: local.deletedAt || new Date().toISOString() });
+          } else {
+            map.set(item.id, { ...(local || {}), ...item });
+          }
+        }
+      }
+    } else {
+      // Current items first (skipping permanently deleted)
+      for (const item of current) {
+        if (item && item.id && !this.permanentlyDeletedIds.has(item.id)) {
+          map.set(item.id, item);
+        }
+      }
+      // Overlay fresh firestore items
+      for (const item of firestoreItems) {
+        if (item && item.id && !this.permanentlyDeletedIds.has(item.id)) {
+          const local = map.get(item.id);
+          // If locally marked soft deleted, preserve soft delete unless explicitly restored remotely
+          if (local?.isDeleted && !item.isDeleted && !item.restoredAt) {
+            map.set(item.id, { ...local, ...item, isDeleted: true, deletedAt: local.deletedAt || new Date().toISOString() });
+          } else {
+            map.set(item.id, { ...(local || {}), ...item });
+          }
         }
       }
     }

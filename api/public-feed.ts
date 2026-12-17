@@ -1,15 +1,72 @@
 import fs from 'fs';
 import path from 'path';
-import { isNeonConfigured, queryNeonDocs, getNeonDoc } from '../src/server/neonDb';
+import { neon } from '@neondatabase/serverless';
 
-const FEED_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes RAM cache for primary feeds
-const CATALOG_CACHE_TTL_MS = 45 * 60 * 1000; // 45 minutes RAM cache for public catalog stats
-const SITE_FOOTER_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes RAM cache for footer settings
-const LEADERBOARD_CACHE_TTL_MS = 60 * 1000; // 60 seconds RAM/Edge cache for live olympiad rankings
+const NEON_FEED_CACHE_TTL_MS = 15 * 1000; // 15s RAM cache on Neon
+const NEON_CATALOG_CACHE_TTL_MS = 15 * 1000; // 15s RAM cache for catalog stats on Neon
+const NEON_FOOTER_CACHE_TTL_MS = 30 * 1000; // 30s RAM cache for footer settings on Neon
+const NEON_LEADERBOARD_CACHE_TTL_MS = 15 * 1000; // 15s RAM cache for leaderboard on Neon
+const FEED_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes fallback RAM cache for Firestore
+const CATALOG_CACHE_TTL_MS = 45 * 60 * 1000; // 45 minutes fallback RAM cache for Firestore
+const SITE_FOOTER_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes fallback RAM cache for Firestore
+const LEADERBOARD_CACHE_TTL_MS = 60 * 1000; // 60 seconds fallback RAM cache for Firestore
 const QUOTA_CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
 const DELTA_OVERLAP_MS = 5 * 60 * 1000;
 const MIN_BUST_GAP_MS = 5000;
 const SNAPSHOT_BASELINE_ISO = '2026-09-28T00:00:00.000Z';
+
+let cachedNeonSql: any = null;
+function getNeonDatabaseUrl(): string {
+  return String(
+    process.env.DATABASE_URL ||
+      process.env.POSTGRES_URL ||
+      process.env.POSTGRES_PRISMA_URL ||
+      process.env.DATABASE_URL_UNPOOLED ||
+      ''
+  ).trim();
+}
+function isNeonConfigured(): boolean {
+  return Boolean(getNeonDatabaseUrl());
+}
+function getNeonSql() {
+  if (cachedNeonSql) return cachedNeonSql;
+  const url = getNeonDatabaseUrl();
+  if (!url) throw new Error('DATABASE_URL is not configured');
+  cachedNeonSql = neon(url);
+  return cachedNeonSql;
+}
+async function queryNeonDocs(
+  collectionName: string,
+  opts?: { field?: string; value?: any; limitCount?: number }
+): Promise<Record<string, any>[]> {
+  const sql = getNeonSql();
+  const limitNum = opts?.limitCount && Number.isFinite(opts.limitCount) ? Math.max(1, Math.min(2000, Math.floor(opts.limitCount))) : 5000;
+  let rows: any[];
+  if (opts?.field === 'olympiadId' && opts.value !== undefined) {
+    rows = await sql`
+      SELECT id, data FROM portal_docs
+      WHERE collection = ${collectionName} AND olympiad_id = ${String(opts.value)}
+      LIMIT ${limitNum}
+    `;
+  } else {
+    rows = await sql`
+      SELECT id, data FROM portal_docs
+      WHERE collection = ${collectionName}
+      LIMIT ${limitNum}
+    `;
+  }
+  return rows.map((r: any) => ({ ...(r.data || {}), id: r.id }));
+}
+async function getNeonDoc(collectionName: string, docId: string): Promise<Record<string, any> | null> {
+  const sql = getNeonSql();
+  const rows = await sql`
+    SELECT id, data FROM portal_docs
+    WHERE collection = ${collectionName} AND id = ${docId}
+    LIMIT 1
+  `;
+  if (!rows || rows.length === 0) return null;
+  return { ...(rows[0].data || {}), id: rows[0].id };
+}
 
 const PUBLIC_COLLECTIONS = [
   'events',
@@ -335,10 +392,10 @@ async function fetchCollectionDelta(
   sinceIso: string
 ): Promise<Record<string, any>[]> {
   if (isNeonConfigured()) {
-    const docs = await queryNeonDocs(collectionName, {
-      filters: [{ field: 'updatedAt', op: '>=', value: sinceIso }],
-    });
-    return docs.map(d => sanitizePublicDoc(collectionName, d));
+    const docs = await queryNeonDocs(collectionName);
+    return docs
+      .filter(d => String(d?.updatedAt || '') >= sinceIso)
+      .map(d => sanitizePublicDoc(collectionName, d));
   }
 
   if (Date.now() < firestoreReadBlockedUntil) {
@@ -462,7 +519,9 @@ function getCollectionArray(name: AnyPublicCollection): Record<string, any>[] {
 }
 
 function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, any> {
-  ensureSnapshotSeeded();
+  if (!isNeonConfigured() || (initializedCollections.size === 0 && extra.fallback)) {
+    ensureSnapshotSeeded();
+  }
   const effectiveFooter = siteFooterCache ?? snapshotSiteFooterFallback;
   const effectiveFooterInitialized = siteFooterInitialized || Boolean(snapshotSiteFooterFallback);
 
@@ -492,9 +551,8 @@ function buildSnapshotResponse(extra: Record<string, any> = {}): Record<string, 
 
 async function syncSingleCollection(colName: AnyPublicCollection): Promise<'ok' | 'quota' | 'error'> {
   try {
-    const useDelta = !isNeonConfigured()
-      ? (initializedCollections.has(colName) || seededFromSnapshot.has(colName))
-      : initializedCollections.has(colName);
+    const neonActive = isNeonConfigured();
+    const useDelta = !neonActive && (initializedCollections.has(colName) || seededFromSnapshot.has(colName));
     const lastIso = lastSyncIsoByCollection.get(colName);
     let docs: Record<string, any>[];
 
@@ -531,13 +589,16 @@ async function syncSingleCollection(colName: AnyPublicCollection): Promise<'ok' 
 }
 
 async function refreshFooterOnly(forceRefresh: boolean): Promise<Record<string, any>> {
-  ensureSnapshotSeeded();
+  if (!isNeonConfigured()) {
+    ensureSnapshotSeeded();
+  }
   const now = Date.now();
+  const footerTtl = isNeonConfigured() ? NEON_FOOTER_CACHE_TTL_MS : SITE_FOOTER_CACHE_TTL_MS;
   const fresh =
     !forceRefresh &&
     siteFooterInitialized &&
     lastSiteFooterFetchedAtMs > 0 &&
-    now - lastSiteFooterFetchedAtMs < SITE_FOOTER_CACHE_TTL_MS;
+    now - lastSiteFooterFetchedAtMs < footerTtl;
 
   if (fresh) {
     return {
@@ -612,7 +673,8 @@ async function refreshOlympiadLeaderboard(
 
   const now = Date.now();
   const cachedEntry = leaderboardCache.get(cleanId);
-  if (!forceRefresh && cachedEntry && now - cachedEntry.fetchedAtMs < LEADERBOARD_CACHE_TTL_MS) {
+  const leaderboardTtl = isNeonConfigured() ? NEON_LEADERBOARD_CACHE_TTL_MS : LEADERBOARD_CACHE_TTL_MS;
+  if (!forceRefresh && cachedEntry && now - cachedEntry.fetchedAtMs < leaderboardTtl) {
     return {
       ok: true,
       cached: true,
@@ -629,7 +691,8 @@ async function refreshOlympiadLeaderboard(
     const flight = (async () => {
       try {
         const docs = await queryNeonDocs('olympiadAttempts', {
-          filters: [{ field: 'olympiadId', op: '==', value: cleanId }],
+          field: 'olympiadId',
+          value: cleanId,
           limitCount: 350,
         });
         const items: Record<string, any>[] = [];
@@ -767,15 +830,21 @@ async function refreshOlympiadLeaderboard(
 }
 
 async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<string, any>> {
-  ensureSnapshotSeeded();
+  const neonActive = isNeonConfigured();
+  if (!neonActive) {
+    ensureSnapshotSeeded();
+  }
   const now = Date.now();
-  const feedFresh = !forceDeltaRefresh && lastFeedFetchedAtMs > 0 && now - lastFeedFetchedAtMs < FEED_CACHE_TTL_MS;
-  const catalogFresh = !forceDeltaRefresh && lastCatalogFetchedAtMs > 0 && now - lastCatalogFetchedAtMs < CATALOG_CACHE_TTL_MS;
+  const feedTtl = neonActive ? NEON_FEED_CACHE_TTL_MS : FEED_CACHE_TTL_MS;
+  const catalogTtl = neonActive ? NEON_CATALOG_CACHE_TTL_MS : CATALOG_CACHE_TTL_MS;
+  const footerTtl = neonActive ? NEON_FOOTER_CACHE_TTL_MS : SITE_FOOTER_CACHE_TTL_MS;
+  const feedFresh = !forceDeltaRefresh && lastFeedFetchedAtMs > 0 && now - lastFeedFetchedAtMs < feedTtl;
+  const catalogFresh = !forceDeltaRefresh && lastCatalogFetchedAtMs > 0 && now - lastCatalogFetchedAtMs < catalogTtl;
   const footerFresh =
     !forceDeltaRefresh &&
     siteFooterInitialized &&
     lastSiteFooterFetchedAtMs > 0 &&
-    now - lastSiteFooterFetchedAtMs < SITE_FOOTER_CACHE_TTL_MS;
+    now - lastSiteFooterFetchedAtMs < footerTtl;
 
   if (feedFresh && catalogFresh && footerFresh && dirtyCollections.size === 0 && !dirtyFeatured) {
     return buildSnapshotResponse({ cached: true });
@@ -999,6 +1068,8 @@ export default async function handler(req: any, res: any) {
   if (scopeLeaderboard) {
     if (allowManualRefresh) {
       res.setHeader('Cache-Control', 'no-store');
+    } else if (isNeonConfigured()) {
+      res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=10, stale-while-revalidate=20');
     } else {
       res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
     }
@@ -1012,6 +1083,8 @@ export default async function handler(req: any, res: any) {
 
   if (allowManualRefresh) {
     res.setHeader('Cache-Control', 'no-store');
+  } else if (isNeonConfigured()) {
+    res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=10, stale-while-revalidate=20');
   } else if (scopeFooter) {
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=1800');
   } else {

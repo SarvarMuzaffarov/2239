@@ -1,13 +1,136 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import {
-  isNeonConfigured,
-  getNeonDoc,
-  upsertNeonDoc,
-  deleteNeonDoc,
-  queryNeonDocs,
-} from '../../src/server/neonDb';
+import { neon } from '@neondatabase/serverless';
+
+let cachedResetSql: any = null;
+let resetSchemaReady: Promise<void> | null = null;
+
+function getResetDbUrl(): string {
+  return String(
+    process.env.DATABASE_URL ||
+      process.env.POSTGRES_URL ||
+      process.env.POSTGRES_PRISMA_URL ||
+      process.env.DATABASE_URL_UNPOOLED ||
+      ''
+  ).trim();
+}
+
+function isNeonConfigured(): boolean {
+  return Boolean(getResetDbUrl());
+}
+
+function getResetSql() {
+  if (cachedResetSql) return cachedResetSql;
+  const url = getResetDbUrl();
+  if (!url) throw new Error('DATABASE_URL is not configured');
+  cachedResetSql = neon(url);
+  return cachedResetSql;
+}
+
+async function ensureResetSchema(): Promise<void> {
+  if (resetSchemaReady) return resetSchemaReady;
+  const sql = getResetSql();
+  resetSchemaReady = (async () => {
+    await sql`
+      CREATE TABLE IF NOT EXISTS portal_docs (
+        collection TEXT NOT NULL,
+        id TEXT NOT NULL,
+        data JSONB NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '',
+        is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+        student_id TEXT,
+        supervisor_id TEXT,
+        user_id TEXT,
+        olympiad_id TEXT,
+        event_id TEXT,
+        phone TEXT,
+        certificate_number TEXT,
+        PRIMARY KEY (collection, id)
+      )
+    `;
+  })().catch(err => {
+    resetSchemaReady = null;
+    throw err;
+  });
+  return resetSchemaReady;
+}
+
+async function getNeonDoc(collectionName: string, docId: string): Promise<Record<string, any> | null> {
+  await ensureResetSchema();
+  const sql = getResetSql();
+  const rows = await sql`
+    SELECT id, data FROM portal_docs
+    WHERE collection = ${collectionName} AND id = ${docId}
+    LIMIT 1
+  `;
+  if (!rows || rows.length === 0) return null;
+  return { ...(rows[0].data || {}), id: rows[0].id };
+}
+
+async function upsertNeonDoc(
+  collectionName: string,
+  docId: string,
+  payload: Record<string, any>,
+  merge = true
+): Promise<void> {
+  await ensureResetSchema();
+  const sql = getResetSql();
+  const existing = merge ? await getNeonDoc(collectionName, docId) : null;
+  const merged: Record<string, any> = existing ? { ...existing, ...payload } : { ...payload };
+  merged.id = docId;
+  const updatedAt = typeof merged.updatedAt === 'string' ? merged.updatedAt : typeof merged.timestamp === 'string' ? merged.timestamp : '';
+  const createdAt = typeof merged.createdAt === 'string' ? merged.createdAt : '';
+  const isDeleted = Boolean(merged.isDeleted);
+  const studentId = merged.studentId ? String(merged.studentId) : null;
+  const supervisorId = merged.supervisorId ? String(merged.supervisorId) : null;
+  const userId = merged.userId ? String(merged.userId) : null;
+  const olympiadId = merged.olympiadId ? String(merged.olympiadId) : null;
+  const eventId = merged.eventId ? String(merged.eventId) : null;
+  const phone = merged.phone ? String(merged.phone) : merged.studentPhone ? String(merged.studentPhone) : null;
+  const certificateNumber = merged.certificateNumber ? String(merged.certificateNumber) : null;
+
+  await sql`
+    INSERT INTO portal_docs (
+      collection, id, data, updated_at, created_at, is_deleted,
+      student_id, supervisor_id, user_id, olympiad_id, event_id, phone, certificate_number
+    )
+    VALUES (
+      ${collectionName}, ${docId}, ${JSON.stringify(merged)}::jsonb, ${updatedAt}, ${createdAt}, ${isDeleted},
+      ${studentId}, ${supervisorId}, ${userId}, ${olympiadId}, ${eventId}, ${phone}, ${certificateNumber}
+    )
+    ON CONFLICT (collection, id) DO UPDATE SET
+      data = EXCLUDED.data,
+      updated_at = EXCLUDED.updated_at,
+      created_at = CASE WHEN portal_docs.created_at = '' THEN EXCLUDED.created_at ELSE portal_docs.created_at END,
+      is_deleted = EXCLUDED.is_deleted,
+      student_id = EXCLUDED.student_id,
+      supervisor_id = EXCLUDED.supervisor_id,
+      user_id = EXCLUDED.user_id,
+      olympiad_id = EXCLUDED.olympiad_id,
+      event_id = EXCLUDED.event_id,
+      phone = EXCLUDED.phone,
+      certificate_number = EXCLUDED.certificate_number
+  `;
+}
+
+async function deleteNeonDoc(collectionName: string, docId: string): Promise<void> {
+  await ensureResetSchema();
+  const sql = getResetSql();
+  await sql`DELETE FROM portal_docs WHERE collection = ${collectionName} AND id = ${docId}`;
+}
+
+async function queryNeonUsersByPhone(normalizedPhone: string): Promise<Record<string, any>[]> {
+  await ensureResetSchema();
+  const sql = getResetSql();
+  const rows = await sql`
+    SELECT id, data FROM portal_docs
+    WHERE collection = 'users' AND phone = ${normalizedPhone}
+    LIMIT 10
+  `;
+  return rows.map((r: any) => ({ ...(r.data || {}), id: r.id }));
+}
 
 const ALLOWED_RECOVERY_ROLES = new Set(['student', 'supervisor']);
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -501,10 +624,7 @@ async function fsDeleteDoc(collectionName: string, docId: string): Promise<void>
 
 async function fsFindUserByPhoneQuery(normalizedPhone: string): Promise<Record<string, any> | null> {
   if (isNeonConfigured()) {
-    const docs = await queryNeonDocs('users', {
-      filters: [{ field: 'phone', op: '==', value: normalizedPhone }],
-      limitCount: 10,
-    });
+    const docs = await queryNeonUsersByPhone(normalizedPhone);
     return docs.length === 0 ? null : docs.find(d => d.isActive !== false && !d.isDeleted) || docs[0];
   }
   if (Date.now() < firestoreReadBlockedUntil) {
