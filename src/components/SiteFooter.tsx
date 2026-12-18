@@ -90,6 +90,53 @@ export const SiteFooter: React.FC<Props> = ({
 
   const showAuthor = data.showAuthorCard !== false;
 
+  useEffect(() => {
+    if (isPreview || typeof document === 'undefined' || !showAuthor || !data.authorName) return;
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://www.iqtidorlitalabalar.uz';
+    const rawPhoto = (data.authorPhotoUrl || '').trim();
+    const resolvedImage =
+      rawPhoto.startsWith('/') ? `${origin}${rawPhoto}` : rawPhoto;
+    const scriptId = 'author-person-jsonld';
+    let scriptEl = document.getElementById(scriptId) as HTMLScriptElement | null;
+    if (!scriptEl) {
+      scriptEl = document.createElement('script');
+      scriptEl.id = scriptId;
+      scriptEl.type = 'application/ld+json';
+      document.head.appendChild(scriptEl);
+    }
+    const personSchema: Record<string, any> = {
+      '@context': 'https://schema.org',
+      '@type': 'Person',
+      name: data.authorName,
+      ...(data.authorTitle ? { jobTitle: data.authorTitle } : {}),
+      ...(data.authorBio ? { description: data.authorBio } : {}),
+      ...(resolvedImage && !resolvedImage.startsWith('data:') ? { image: resolvedImage } : {}),
+      url: `${origin}${typeof window !== 'undefined' ? window.location.pathname : '/'}`,
+      ...(telegramHref ? { sameAs: [telegramHref] } : {}),
+      ...(data.organizationName
+        ? {
+            worksFor: {
+              '@type': 'EducationalOrganization',
+              name: data.organizationName,
+            },
+          }
+        : {}),
+    };
+    scriptEl.textContent = JSON.stringify(personSchema);
+  }, [
+    isPreview,
+    showAuthor,
+    data.authorName,
+    data.authorTitle,
+    data.authorBio,
+    data.authorPhotoUrl,
+    data.organizationName,
+    telegramHref,
+  ]);
+
   return (
     <footer
       id={isPreview ? undefined : 'sayt-haqida-aloqa'}
@@ -274,11 +321,16 @@ export const SiteFooter: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="p-5 sm:p-6 rounded-2xl bg-slate-50 border border-slate-200/90 shadow-2xs flex flex-col sm:flex-row items-center sm:items-center gap-5 sm:gap-6">
+              <div
+                itemScope
+                itemType="https://schema.org/Person"
+                className="p-5 sm:p-6 rounded-2xl bg-slate-50 border border-slate-200/90 shadow-2xs flex flex-col sm:flex-row items-center sm:items-center gap-5 sm:gap-6"
+              >
                 {effectiveAuthorPhotoSrc && !imgFailed ? (
                   <img
                     src={effectiveAuthorPhotoSrc}
-                    alt={data.authorName || 'Platforma muallifi'}
+                    itemProp="image"
+                    alt={`${data.authorName || 'Platforma muallifi'}${data.organizationName ? ` — ${data.organizationName}` : ''}`}
                     onError={() => {
                       if (imgRetryCount < 1 && !effectiveAuthorPhotoSrc.startsWith('data:')) {
                         setTimeout(() => setImgRetryCount(c => c + 1), 1800);
@@ -295,16 +347,16 @@ export const SiteFooter: React.FC<Props> = ({
                 )}
 
                 <div className="min-w-0 flex-1 w-full text-center sm:text-left space-y-1.5">
-                  <div className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                  <div itemProp="name" className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
                     {data.authorName || 'Muallif nomi kiritilmagan'}
                   </div>
                   {data.authorTitle && (
-                    <div className="text-xs sm:text-sm font-semibold text-blue-900 leading-snug">
+                    <div itemProp="jobTitle" className="text-xs sm:text-sm font-semibold text-blue-900 leading-snug">
                       {data.authorTitle}
                     </div>
                   )}
                   {data.authorBio && (
-                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed pt-0.5">
+                    <p itemProp="description" className="text-xs sm:text-sm text-slate-600 leading-relaxed pt-0.5">
                       {data.authorBio}
                     </p>
                   )}
