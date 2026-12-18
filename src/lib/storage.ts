@@ -461,12 +461,66 @@ export async function uploadPdfDocument(
   };
 }
 
-/**
- * Resolves a PDF URL for in-app viewing or downloading.
- * Supports standard URLs as well as firebase-storage:// references with timeout protection.
- */
-export async function resolvePdfUrl(fileUrl: string): Promise<string> {
-  if (!fileUrl) return '';
+export interface ResolvedMediaResource {
+  url: string;
+  mimeType?: string;
+  externalUrl?: string;
+}
+
+async function fetchProxyResourceAsBlobUrl(proxyPathOrUrl: string): Promise<ResolvedMediaResource> {
+  const fullUrl =
+    proxyPathOrUrl.startsWith('/') && typeof window !== 'undefined'
+      ? `${window.location.origin}${proxyPathOrUrl}`
+      : proxyPathOrUrl;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const resp = await fetch(fullUrl, { method: 'GET', signal: controller.signal });
+    clearTimeout(timer);
+
+    if (resp.status === 413) {
+      const meta: any = await resp.json().catch(() => null);
+      if (meta?.chunkedRequired && meta?.totalBytes > 0) {
+        const chunkBytes = 3_500_000;
+        const totalChunks = Math.ceil(meta.totalBytes / chunkBytes);
+        const parts: BlobPart[] = [];
+        for (let i = 0; i < totalChunks; i++) {
+          const sep = fullUrl.includes('?') ? '&' : '?';
+          const chunkResp = await fetch(`${fullUrl}${sep}chunk=${i}&chunkBytes=${chunkBytes}`);
+          if (!chunkResp.ok) {
+            throw new Error(`Fayl bo‘lagini yuklab bo‘lmadi (${chunkResp.status})`);
+          }
+          parts.push(await chunkResp.arrayBuffer());
+        }
+        const mimeType = String(meta.mimeType || 'application/pdf');
+        const blob = new Blob(parts, { type: mimeType });
+        return {
+          url: URL.createObjectURL(blob),
+          mimeType,
+          externalUrl: fullUrl,
+        };
+      }
+    }
+
+    if (!resp.ok) {
+      throw new Error(`Faylni yuklab bo‘lmadi (${resp.status})`);
+    }
+
+    const blob = await resp.blob();
+    const mimeType = blob.type || resp.headers.get('content-type') || 'application/pdf';
+    return {
+      url: URL.createObjectURL(blob),
+      mimeType,
+      externalUrl: fullUrl,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function resolvePdfResource(fileUrl?: string): Promise<ResolvedMediaResource> {
+  if (!fileUrl) return { url: '' };
 
   // Lazy-loaded language certificate snapshot blob cache (/data/lang-cert-files.json)
   if (fileUrl.startsWith('local-cert-cache://')) {
@@ -476,18 +530,80 @@ export async function resolvePdfUrl(fileUrl: string): Promise<string> {
     if (!cachedDataUrl) {
       throw new Error('Sertifikat fayli lokal arxivda topilmadi.');
     }
-    return dataUrlToBlobUrl(cachedDataUrl);
+    const mimeMatch = cachedDataUrl.match(/^data:([^;]+);/);
+    return {
+      url: dataUrlToBlobUrl(cachedDataUrl),
+      mimeType: mimeMatch?.[1] || 'application/pdf',
+    };
   }
 
   // Google Drive server proxy reference
   if (fileUrl.startsWith('gdrive://')) {
     const cleanId = fileUrl.replace('gdrive://', '').split('/').pop()?.trim() || '';
-    if (cleanId && typeof window !== 'undefined') {
-      return `${window.location.origin}/api/drive/file/${encodeURIComponent(cleanId)}`;
+    if (cleanId) {
+      return fetchProxyResourceAsBlobUrl(`/api/drive/file/${encodeURIComponent(cleanId)}`);
     }
   }
-  if ((fileUrl.startsWith('/api/drive/file/') || fileUrl.startsWith('/api/media')) && typeof window !== 'undefined') {
-    return `${window.location.origin}${fileUrl}`;
+  if (fileUrl.startsWith('/api/drive/file/') || fileUrl.startsWith('/api/media')) {
+    return fetchProxyResourceAsBlobUrl(fileUrl);
+  }
+
+  // Convert data:application/pdf or data:application/octet-stream to Blob URL
+  // because Chrome strictly blocks data: URLs in frames and objects
+  if (
+    fileUrl.startsWith('data:application/pdf') ||
+    fileUrl.startsWith('data:application/octet-stream')
+  ) {
+    return { url: dataUrlToBlobUrl(fileUrl), mimeType: 'application/pdf' };
+  }
+
+  // Already standard HTTP(S), Blob, or Image Data URL
+  if (
+    fileUrl.startsWith('http://') ||
+    fileUrl.startsWith('https://') ||
+    fileUrl.startsWith('blob:') ||
+    fileUrl.startsWith('data:image/')
+  ) {
+    const mimeType = fileUrl.startsWith('data:image/')
+      ? fileUrl.slice(5, fileUrl.indexOf(';')) || 'image/jpeg'
+      : undefined;
+    return {
+      url: fileUrl,
+      mimeType,
+      externalUrl: fileUrl.startsWith('http') ? fileUrl : undefined,
+    };
+  }
+
+  const resolvedUrl = await resolvePdfUrlLegacy(fileUrl);
+  return { url: resolvedUrl, mimeType: 'application/pdf' };
+}
+
+/**
+ * Resolves a stored PDF URL (including firebase-storage:// chunked IDs) into a directly view/downloadable Blob or HTTPS URL
+ */
+export async function resolvePdfUrl(fileUrl?: string): Promise<string> {
+  if (!fileUrl) return '';
+  if (
+    fileUrl.startsWith('gdrive://') ||
+    fileUrl.startsWith('/api/drive/file/') ||
+    fileUrl.startsWith('/api/media')
+  ) {
+    const res = await resolvePdfResource(fileUrl);
+    return res.url;
+  }
+  return resolvePdfUrlLegacy(fileUrl);
+}
+
+async function resolvePdfUrlLegacy(fileUrl: string): Promise<string> {
+  // Lazy-loaded language certificate snapshot blob cache (/data/lang-cert-files.json)
+  if (fileUrl.startsWith('local-cert-cache://')) {
+    const certId = fileUrl.replace('local-cert-cache://', '').trim();
+    const filesMap = await getLazyLangCertFiles();
+    const cachedDataUrl = filesMap[certId];
+    if (!cachedDataUrl) {
+      throw new Error('Sertifikat fayli lokal arxivda topilmadi.');
+    }
+    return dataUrlToBlobUrl(cachedDataUrl);
   }
 
   // Convert data:application/pdf or data:application/octet-stream to Blob URL
@@ -879,7 +995,7 @@ export async function uploadProfilePhotoToFirebaseStorage(
         {
           userId,
           photoUrl: finalPhotoUrl,
-          dataUrl: compressed.dataUrl,
+          ...(finalPhotoUrl.startsWith('/api/drive/file/') ? {} : { dataUrl: compressed.dataUrl }),
           updatedAt: new Date().toISOString(),
         },
         { merge: true }

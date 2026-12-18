@@ -25,6 +25,26 @@
   ],
   "rewrites": [
     {
+      "source": "/api/ai/chat",
+      "destination": "/api/chat"
+    },
+    {
+      "source": "/api/drive/file/:fileId",
+      "destination": "/api/drive?op=file&fileId=:fileId"
+    },
+    {
+      "source": "/api/drive/:op",
+      "destination": "/api/drive?op=:op"
+    },
+    {
+      "source": "/api/olympiad/questions/:op",
+      "destination": "/api/olympiad?op=questions_:op"
+    },
+    {
+      "source": "/api/olympiad/:op",
+      "destination": "/api/olympiad?op=:op"
+    },
+    {
       "source": "/((?!api/|assets/|robots\\.txt|sitemap\\.xml|manifest\\.json|google[a-z0-9]+\\.html|.*\\.(?:svg|png|jpg|jpeg|webp|ico|xml|txt|json|js|css)$).*)",
       "destination": "/index.html"
     }

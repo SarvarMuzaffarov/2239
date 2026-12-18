@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Download, FileText, ExternalLink, Maximize2, Minimize2, ZoomIn, ZoomOut, RotateCcw, Loader2 } from 'lucide-react';
-import { resolvePdfUrl } from '../lib/storage';
+import { resolvePdfResource } from '../lib/storage';
 
 interface Props {
   isOpen: boolean;
@@ -22,12 +22,16 @@ export const PdfViewerModal: React.FC<Props> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(100);
   const [resolvedUrl, setResolvedUrl] = useState<string>('');
+  const [resolvedMime, setResolvedMime] = useState<string>('');
+  const [externalUrl, setExternalUrl] = useState<string>('');
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen || !fileUrl) {
       setResolvedUrl('');
+      setResolvedMime('');
+      setExternalUrl('');
       setIsLoading(false);
       setLoadError(null);
       return;
@@ -38,20 +42,24 @@ export const PdfViewerModal: React.FC<Props> = ({
     setIsLoading(true);
     setLoadError(null);
 
-    resolvePdfUrl(fileUrl)
-      .then(url => {
+    resolvePdfResource(fileUrl)
+      .then(res => {
         if (isMounted) {
-          setResolvedUrl(url);
-          if (url.startsWith('blob:')) {
-            createdBlobUrl = url;
+          setResolvedUrl(res.url);
+          setResolvedMime(res.mimeType || '');
+          setExternalUrl(res.externalUrl || '');
+          if (res.url.startsWith('blob:')) {
+            createdBlobUrl = res.url;
           }
           setIsLoading(false);
+        } else if (res.url.startsWith('blob:')) {
+          URL.revokeObjectURL(res.url);
         }
       })
       .catch(err => {
         console.error('Error resolving PDF:', err);
         if (isMounted) {
-          setLoadError('Faylni ochishda xatolik yuz berdi.');
+          setLoadError('Faylni ochib bo‘lmadi. Internetni tekshiring yoki qayta urinib ko‘ring.');
           setIsLoading(false);
         }
       });
@@ -68,8 +76,10 @@ export const PdfViewerModal: React.FC<Props> = ({
 
   const formattedSize = fileSize ? `${(fileSize / (1024 * 1024)).toFixed(2)} MB` : undefined;
   const activeUrl = resolvedUrl || fileUrl;
+  const openTabUrl = externalUrl || (activeUrl.startsWith('http') || activeUrl.startsWith('blob:') ? activeUrl : '');
 
   const isImage =
+    resolvedMime.startsWith('image/') ||
     activeUrl.startsWith('data:image/') ||
     fileName.toLowerCase().endsWith('.jpg') ||
     fileName.toLowerCase().endsWith('.jpeg') ||
@@ -159,9 +169,9 @@ export const PdfViewerModal: React.FC<Props> = ({
               <span className="hidden sm:inline">Yuklab olish</span>
             </button>
 
-            {(activeUrl.startsWith('http') || activeUrl.startsWith('blob:')) && (
+            {openTabUrl && (
               <a
-                href={activeUrl}
+                href={openTabUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="min-w-[40px] h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors"
@@ -210,11 +220,13 @@ export const PdfViewerModal: React.FC<Props> = ({
                 onClick={() => {
                   setIsLoading(true);
                   setLoadError(null);
-                  resolvePdfUrl(fileUrl).then(u => {
-                    setResolvedUrl(u);
+                  resolvePdfResource(fileUrl).then(res => {
+                    setResolvedUrl(res.url);
+                    setResolvedMime(res.mimeType || '');
+                    setExternalUrl(res.externalUrl || '');
                     setIsLoading(false);
                   }).catch(() => {
-                    setLoadError('Faylni ochishda xatolik yuz berdi.');
+                    setLoadError('Faylni ochib bo‘lmadi. Internetni tekshiring yoki qayta urinib ko‘ring.');
                     setIsLoading(false);
                   });
                 }}
@@ -258,9 +270,9 @@ export const PdfViewerModal: React.FC<Props> = ({
         {/* Mobile helper footer */}
         <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
           <span className="truncate">Telefonda yoki brauzerda sahifa to‘liq ko‘rinmasa «Yuklab olish» tugmasini bosing</span>
-          {(activeUrl.startsWith('http') || activeUrl.startsWith('blob:')) && (
+          {openTabUrl && (
             <a
-              href={activeUrl}
+              href={openTabUrl}
               target="_blank"
               rel="noreferrer"
               className="text-blue-900 font-semibold underline shrink-0 ml-2"

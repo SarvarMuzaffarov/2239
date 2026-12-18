@@ -61,10 +61,20 @@ export const SiteFooter: React.FC<Props> = ({
   };
 
   const [imgFailed, setImgFailed] = useState(false);
+  const [imgRetryCount, setImgRetryCount] = useState(0);
 
   useEffect(() => {
     setImgFailed(false);
+    setImgRetryCount(0);
   }, [data.authorPhotoUrl]);
+
+  const effectiveAuthorPhotoSrc = (() => {
+    const raw = (data.authorPhotoUrl || '').trim();
+    if (!raw) return '';
+    if (imgRetryCount === 0 || raw.startsWith('data:')) return raw;
+    const sep = raw.includes('?') ? '&' : '?';
+    return `${raw}${sep}r=${imgRetryCount}`;
+  })();
 
   const telegramHref = formatTelegramHref(data.telegramUrl);
   const telegramLabel = formatTelegramLabel(data.telegramUrl);
@@ -265,11 +275,17 @@ export const SiteFooter: React.FC<Props> = ({
               </div>
 
               <div className="p-5 sm:p-6 rounded-2xl bg-slate-50 border border-slate-200/90 shadow-2xs flex flex-col sm:flex-row items-center sm:items-center gap-5 sm:gap-6">
-                {data.authorPhotoUrl && !imgFailed ? (
+                {effectiveAuthorPhotoSrc && !imgFailed ? (
                   <img
-                    src={data.authorPhotoUrl}
+                    src={effectiveAuthorPhotoSrc}
                     alt={data.authorName || 'Platforma muallifi'}
-                    onError={() => setImgFailed(true)}
+                    onError={() => {
+                      if (imgRetryCount < 1 && !effectiveAuthorPhotoSrc.startsWith('data:')) {
+                        setTimeout(() => setImgRetryCount(c => c + 1), 1800);
+                      } else {
+                        setImgFailed(true);
+                      }
+                    }}
                     className="w-40 h-40 sm:w-44 sm:h-44 rounded-2xl object-cover border-2 border-white shadow-md shrink-0 bg-white"
                   />
                 ) : (
