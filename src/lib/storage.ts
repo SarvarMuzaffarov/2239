@@ -675,6 +675,160 @@ async function resolvePdfUrlLegacy(fileUrl: string): Promise<string> {
   return fileUrl;
 }
 
+export const MAX_COVER_IMAGE_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB input before compression
+
+/**
+ * Checks whether an image URL is safe to render (https/http or local /api/drive/ or /assets/ path).
+ */
+export function isSafeImageUrl(url: string | null | undefined): boolean {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/api/drive/') || trimmed.startsWith('/assets/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates cover image file: JPG, JPEG, PNG, or WebP and <= 8MB.
+ */
+export function validateCoverImageFile(file: File | null | undefined): FileValidationResult {
+  if (!file) {
+    return { valid: false, error: 'Rasm fayli tanlanmagan.' };
+  }
+
+  const name = file.name.toLowerCase();
+  const validExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+  const hasValidExt = validExtensions.some(ext => name.endsWith(ext));
+  const validMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+  const hasValidMime = validMimes.includes(file.type.toLowerCase());
+
+  if (!hasValidExt && !hasValidMime) {
+    return {
+      valid: false,
+      error: 'Faqat JPG, JPEG, PNG yoki WebP formatidagi rasmlar qabul qilinadi.',
+    };
+  }
+
+  if (file.size > MAX_COVER_IMAGE_SIZE_BYTES) {
+    return {
+      valid: false,
+      error: 'Rasm hajmi 8 MB dan oshmasligi kerak.',
+    };
+  }
+
+  if (file.size === 0) {
+    return {
+      valid: false,
+      error: 'Rasm fayli bo‘sh (0 bayt). Boshqa rasm tanlang.',
+    };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Resizes and compresses a cover image while preserving its aspect ratio.
+ * Outputs a lightweight JPEG blob (typically 80KB - 220KB) ideal for Google Drive + CDN caching.
+ */
+export async function compressCoverImage(
+  file: File,
+  maxWidth = 1280,
+  maxHeight = 900,
+  quality = 0.82
+): Promise<{ blob: Blob; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Rasm faylini o‘qib bo‘lmadi.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Rasmni qayta ishlashda xatolik yuz berdi.'));
+      img.onload = () => {
+        try {
+          const origW = img.naturalWidth || img.width;
+          const origH = img.naturalHeight || img.height;
+          if (!origW || !origH) {
+            return reject(new Error('Rasm o‘lchamlarini aniqlab bo‘lmadi.'));
+          }
+
+          const scale = Math.min(1, maxWidth / origW, maxHeight / origH);
+          const targetW = Math.max(1, Math.round(origW * scale));
+          const targetH = Math.max(1, Math.round(origH * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            return reject(new Error('Brauzer rasmni siqishni qo‘llab-quvvatlamaydi.'));
+          }
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          canvas.toBlob(
+            blob => {
+              if (blob) {
+                resolve({ blob, width: targetW, height: targetH });
+              } else {
+                reject(new Error('Rasmni siqishda xatolik yuz berdi.'));
+              }
+            },
+            'image/jpeg',
+            quality
+          );
+        } catch {
+          reject(new Error('Rasmni qayta ishlashda xatolik yuz berdi.'));
+        }
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Compresses and uploads a cover image strictly to Google Drive via /api/drive/upload.
+ * Does NOT fall back to storing large Base64 blobs in PostgreSQL.
+ */
+export async function uploadCoverImageToDrive(
+  file: File,
+  category: 'event_banners' | 'announcement_images'
+): Promise<{ fileUrl: string; storagePath: string }> {
+  const validation = validateCoverImageFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Noto‘g‘ri rasm fayli.');
+  }
+
+  const { blob } = await compressCoverImage(file, 1280, 900, 0.82);
+
+  // Guard against unexpectedly large compressed payloads for Vercel serverless limit
+  if (blob.size > 3 * 1024 * 1024) {
+    throw new Error('Rasm siqilgandan keyin ham juda katta. Kichikroq rasm tanlang.');
+  }
+
+  const safeBase = file.name
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48) || 'muqova';
+  const safeFileName = `${safeBase}_${generateUniqueStorageId()}.jpg`;
+
+  const result = await tryUploadToGoogleDrive(blob, safeFileName, 'image/jpeg', category, 25000);
+  if (!result || !result.fileUrl) {
+    throw new Error(
+      'Rasmni Google Drive ga yuklab bo‘lmadi. Internetni tekshiring yoki tashqi rasm havolasini kiriting.'
+    );
+  }
+
+  return result;
+}
+
 export const MAX_PROFILE_PHOTO_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 /**

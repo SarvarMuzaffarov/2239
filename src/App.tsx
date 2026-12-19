@@ -1445,6 +1445,16 @@ export default function App() {
                 enrollments={clubEnrollments}
                 olympiadTests={olympiadTests}
                 polls={polls}
+                scholarships={scholarships}
+                onOpenScholarships={() => {
+                  if (currentUser) {
+                    setDashboardInitialTab('scholarships');
+                    setCurrentView('dashboard');
+                  } else {
+                    setAuthInitialTab('login');
+                    setAuthModalOpen(true);
+                  }
+                }}
                 activePublicTab={publicSectionMode}
                 onChangePublicTab={tab => {
                   setPublicSectionMode(tab);

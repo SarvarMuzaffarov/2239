@@ -3,6 +3,7 @@ import { X, Calendar, User, Bell, Send, Copy, Check, Share2 } from 'lucide-react
 import type { Announcement } from '../types';
 import { getShareUrl, shareToTelegram, copyShareLink } from '../lib/shareUtils';
 import { AutoLinkedText } from './AutoLinkedText';
+import { isSafeImageUrl } from '../lib/storage';
 
 interface Props {
   isOpen: boolean;
@@ -18,8 +19,16 @@ export const PublicAnnouncementModal: React.FC<Props> = ({
   onNotify,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
 
   if (!isOpen || !announcement) return null;
+
+  const validImageUrl =
+    announcement.imageUrl &&
+    isSafeImageUrl(announcement.imageUrl) &&
+    failedImageUrl !== announcement.imageUrl
+      ? announcement.imageUrl
+      : '';
 
   const shareUrl = getShareUrl('announcement', announcement.id);
 
@@ -74,6 +83,18 @@ export const PublicAnnouncementModal: React.FC<Props> = ({
 
         {/* Content Body */}
         <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
+          {validImageUrl && (
+            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+              <img
+                src={validImageUrl}
+                alt={announcement.title}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedImageUrl(announcement.imageUrl || null)}
+                className="w-full max-h-64 object-cover block"
+              />
+            </div>
+          )}
+
           <div className="flex items-center justify-between text-xs text-slate-500 border-b border-slate-100 pb-3">
             <div className="flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-blue-900" />

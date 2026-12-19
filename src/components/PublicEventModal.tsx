@@ -23,6 +23,7 @@ import { registerStudentForEvent, unregisterStudentFromEvent } from '../services
 import { getShareUrl, shareToTelegram, copyShareLink } from '../lib/shareUtils';
 import { AutoLinkedText } from './AutoLinkedText';
 import { downloadEventTicketPdf } from '../lib/eventTicketGenerator';
+import { isSafeImageUrl } from '../lib/storage';
 
 interface Props {
   isOpen: boolean;
@@ -46,8 +47,14 @@ export const PublicEventModal: React.FC<Props> = ({
   const [isRegistering, setIsRegistering] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isDownloadingTicket, setIsDownloadingTicket] = useState(false);
+  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
 
   if (!isOpen || !event) return null;
+
+  const validBannerUrl =
+    event.bannerUrl && isSafeImageUrl(event.bannerUrl) && failedBannerUrl !== event.bannerUrl
+      ? event.bannerUrl
+      : '';
 
   const isOlimpiada = event.eventType === 'Olimpiada' || event.title.toLowerCase().includes('olimpiada');
   const shareUrl = getShareUrl('event', event.id);
@@ -184,6 +191,19 @@ export const PublicEventModal: React.FC<Props> = ({
 
         {/* Body */}
         <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
+          {/* Attached Cover Banner */}
+          {validBannerUrl && (
+            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+              <img
+                src={validBannerUrl}
+                alt={event.title}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedBannerUrl(event.bannerUrl || null)}
+                className="w-full max-h-64 object-cover block"
+              />
+            </div>
+          )}
+
           {/* Key Facts */}
           <div className="grid grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-100 text-xs">
             <div className="space-y-1">

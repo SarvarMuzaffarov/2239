@@ -54,7 +54,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { offlineStore } from '../lib/offlineStore';
-import { uploadPdfDocument } from '../lib/storage';
+import { uploadPdfDocument, isSafeImageUrl } from '../lib/storage';
 import { EmptyState } from './EmptyState';
 import { EditStudentModal } from './EditStudentModal';
 import { AddStudentModal } from './AddStudentModal';
@@ -65,6 +65,7 @@ import { CertificatePreviewModal } from './CertificatePreviewModal';
 import { AdminManagementView } from './admin/AdminManagementView';
 import { TrashRecoveryView } from './admin/TrashRecoveryView';
 import { SiteFooterSettingsView } from './admin/SiteFooterSettingsView';
+import { CoverImageField } from './admin/CoverImageField';
 import { CertificateEditModal } from './admin/CertificateEditModal';
 import { RevokeCertificateModal } from './admin/RevokeCertificateModal';
 import { ResetPasswordModal } from './admin/ResetPasswordModal';
@@ -465,6 +466,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [eventType, setEventType] = useState<'Tadbir' | 'Olimpiada' | 'Konferensiya' | 'Seminar' | 'Tanlov'>('Tadbir');
   const [eventQuota, setEventQuota] = useState('');
   const [eventDocUrl, setEventDocUrl] = useState('');
+  const [eventBannerUrl, setEventBannerUrl] = useState('');
   const [isEventSubmitting, setIsEventSubmitting] = useState(false);
 
   // New Announcement modal
@@ -472,6 +474,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
   const [annAudience, setAnnAudience] = useState<'Barchaga' | 'Talabalar' | 'Ilmiy rahbarlar'>('Barchaga');
+  const [annImageUrl, setAnnImageUrl] = useState('');
 
   // Edit Student Modal state
   const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
@@ -543,6 +546,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [editEventType, setEditEventType] = useState('Tadbir');
   const [editEventQuota, setEditEventQuota] = useState('');
   const [editEventDocUrl, setEditEventDocUrl] = useState('');
+  const [editEventBannerUrl, setEditEventBannerUrl] = useState('');
   const [isEditEventSubmitting, setIsEditEventSubmitting] = useState(false);
 
   // Edit Announcement state
@@ -551,6 +555,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [editAnnTitle, setEditAnnTitle] = useState('');
   const [editAnnContent, setEditAnnContent] = useState('');
   const [editAnnAudience, setEditAnnAudience] = useState<'Barcha talabalar' | 'Tanlangan talabalar' | 'Tadbir ishtirokchilari'>('Barcha talabalar');
+  const [editAnnImageUrl, setEditAnnImageUrl] = useState('');
   const [isEditAnnSubmitting, setIsEditAnnSubmitting] = useState(false);
 
   // Clubs management state
@@ -772,12 +777,18 @@ export const AdminDashboard: React.FC<Props> = ({
     setEditEventType(ev.eventType || 'Tadbir');
     setEditEventQuota(ev.participantsLimit ? String(ev.participantsLimit) : '');
     setEditEventDocUrl(ev.documentUrl || '');
+    setEditEventBannerUrl(ev.bannerUrl || '');
     setIsEditEventModalOpen(true);
   };
 
   const handleUpdateEventSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEvent) return;
+    const trimmedBanner = editEventBannerUrl.trim();
+    if (trimmedBanner && !isSafeImageUrl(trimmedBanner)) {
+      onNotify('error', 'Rasm havolasi noto‘g‘ri. https:// bilan boshlanuvchi havola kiriting yoki rasm yuklang.');
+      return;
+    }
     setIsEditEventSubmitting(true);
     try {
       const parsedQuota = editEventQuota.trim() ? parseInt(editEventQuota.trim(), 10) : NaN;
@@ -796,6 +807,7 @@ export const AdminDashboard: React.FC<Props> = ({
           eventType: editEventType || 'Tadbir',
           participantsLimit: quotaValue as any,
           documentUrl: editEventDocUrl.trim() || '',
+          bannerUrl: trimmedBanner,
         },
         {
           id: currentUser.id,
@@ -818,12 +830,18 @@ export const AdminDashboard: React.FC<Props> = ({
     setEditAnnTitle(ann.title || '');
     setEditAnnContent(ann.content || '');
     setEditAnnAudience((ann.audience as any) || 'Barcha talabalar');
+    setEditAnnImageUrl(ann.imageUrl || '');
     setIsEditAnnModalOpen(true);
   };
 
   const handleUpdateAnnSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAnnouncement) return;
+    const trimmedImg = editAnnImageUrl.trim();
+    if (trimmedImg && !isSafeImageUrl(trimmedImg)) {
+      onNotify('error', 'Rasm havolasi noto‘g‘ri. https:// bilan boshlanuvchi havola kiriting yoki rasm yuklang.');
+      return;
+    }
     setIsEditAnnSubmitting(true);
     try {
       await updateAnnouncementDoc(
@@ -832,6 +850,7 @@ export const AdminDashboard: React.FC<Props> = ({
           title: editAnnTitle.trim(),
           content: editAnnContent.trim(),
           audience: editAnnAudience,
+          imageUrl: trimmedImg,
         },
         currentUser.id,
         currentUser.fullName
@@ -1320,6 +1339,11 @@ export const AdminDashboard: React.FC<Props> = ({
   // Action: Create Event
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedBanner = eventBannerUrl.trim();
+    if (trimmedBanner && !isSafeImageUrl(trimmedBanner)) {
+      onNotify('error', 'Rasm havolasi noto‘g‘ri. https:// bilan boshlanuvchi havola kiriting yoki rasm yuklang.');
+      return;
+    }
     setIsEventSubmitting(true);
     try {
       const parsedQuota = eventQuota.trim() ? parseInt(eventQuota.trim(), 10) : NaN;
@@ -1340,6 +1364,9 @@ export const AdminDashboard: React.FC<Props> = ({
       if (eventDocUrl.trim()) {
         eventData.documentUrl = eventDocUrl.trim();
       }
+      if (trimmedBanner) {
+        eventData.bannerUrl = trimmedBanner;
+      }
 
       await createEventDoc(
         eventData,
@@ -1353,6 +1380,7 @@ export const AdminDashboard: React.FC<Props> = ({
       setEventType('Tadbir');
       setEventQuota('');
       setEventDocUrl('');
+      setEventBannerUrl('');
     } catch (err: any) {
       onNotify('error', err.message || "Tadbir yaratishda xatolik.");
     } finally {
@@ -1363,17 +1391,26 @@ export const AdminDashboard: React.FC<Props> = ({
   // Action: Create Announcement
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedImg = annImageUrl.trim();
+    if (trimmedImg && !isSafeImageUrl(trimmedImg)) {
+      onNotify('error', 'Rasm havolasi noto‘g‘ri. https:// bilan boshlanuvchi havola kiriting yoki rasm yuklang.');
+      return;
+    }
     setIsAnnSubmitting(true);
     try {
+      const annData: any = {
+        title: annTitle.trim(),
+        content: annContent.trim(),
+        audience: annAudience,
+        date: new Date().toLocaleDateString(),
+        createdBy: currentUser.fullName,
+        createdByName: currentUser.fullName,
+      };
+      if (trimmedImg) {
+        annData.imageUrl = trimmedImg;
+      }
       await createAnnouncementDoc(
-        {
-          title: annTitle.trim(),
-          content: annContent.trim(),
-          audience: annAudience,
-          date: new Date().toLocaleDateString(),
-          createdBy: currentUser.fullName,
-          createdByName: currentUser.fullName,
-        },
+        annData,
         currentUser.id,
         currentUser.fullName
       );
@@ -1381,6 +1418,7 @@ export const AdminDashboard: React.FC<Props> = ({
       setIsAnnModalOpen(false);
       setAnnTitle('');
       setAnnContent('');
+      setAnnImageUrl('');
     } catch (err: any) {
       onNotify('error', err.message || "E'lon chiqarishda xatolik.");
     } finally {
@@ -5785,6 +5823,15 @@ export const AdminDashboard: React.FC<Props> = ({
                 />
               </div>
 
+              <CoverImageField
+                value={eventBannerUrl}
+                onChange={setEventBannerUrl}
+                category="event_banners"
+                label="Tadbir / tanlov muqova rasmi (ixtiyoriy)"
+                disabled={isEventSubmitting}
+                onNotify={onNotify}
+              />
+
               <div className="pt-4 flex items-center justify-end gap-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -5810,7 +5857,7 @@ export const AdminDashboard: React.FC<Props> = ({
       {/* MODAL 4: CREATE ANNOUNCEMENT */}
       {isAnnModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 sm:p-8">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 sm:p-8 max-h-[90vh] overflow-y-auto">
             <h3 className="text-lg font-bold text-slate-900 mb-1">Yangi rasmiy e'lon berish</h3>
             <p className="text-xs text-slate-500 mb-5">
               Auditoriyani tanlang va xabarnoma matnini kiriting.
@@ -5859,6 +5906,15 @@ export const AdminDashboard: React.FC<Props> = ({
                   className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
                 />
               </div>
+
+              <CoverImageField
+                value={annImageUrl}
+                onChange={setAnnImageUrl}
+                category="announcement_images"
+                label="E'lon muqova rasmi (ixtiyoriy)"
+                disabled={isAnnSubmitting}
+                onNotify={onNotify}
+              />
 
               <div className="pt-4 flex items-center justify-end gap-3 border-t border-slate-100">
                 <button
@@ -6036,6 +6092,15 @@ export const AdminDashboard: React.FC<Props> = ({
                 </div>
               </div>
 
+              <CoverImageField
+                value={editEventBannerUrl}
+                onChange={setEditEventBannerUrl}
+                category="event_banners"
+                label="Tadbir / tanlov muqova rasmi (ixtiyoriy)"
+                disabled={isEditEventSubmitting}
+                onNotify={onNotify}
+              />
+
               <div className="pt-4 flex items-center justify-between gap-3 border-t border-slate-100">
                 {(isSuperAdmin || hasPermission(currentUser, 'events', 'delete')) ? (
                   <button
@@ -6095,7 +6160,7 @@ export const AdminDashboard: React.FC<Props> = ({
       {/* MODAL: EDIT ANNOUNCEMENT */}
       {isEditAnnModalOpen && editingAnnouncement && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 sm:p-8">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 sm:p-8 max-h-[90vh] overflow-y-auto">
             <h3 className="text-lg font-bold text-slate-900 mb-1">E'lonni tahrirlash</h3>
             <p className="text-xs text-slate-500 mb-5">
               E'lon sarlavhasi, mazmuni va auditoriyasini yangilash.
@@ -6142,6 +6207,15 @@ export const AdminDashboard: React.FC<Props> = ({
                   className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
                 />
               </div>
+
+              <CoverImageField
+                value={editAnnImageUrl}
+                onChange={setEditAnnImageUrl}
+                category="announcement_images"
+                label="E'lon muqova rasmi (ixtiyoriy)"
+                disabled={isEditAnnSubmitting}
+                onNotify={onNotify}
+              />
 
               <div className="pt-4 flex items-center justify-between gap-3 border-t border-slate-100">
                 {(isSuperAdmin || hasPermission(currentUser, 'announcements', 'delete')) ? (

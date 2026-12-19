@@ -63,6 +63,7 @@ export const Navbar: React.FC<Props> = ({
   supervisors = [],
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [emblemFailed, setEmblemFailed] = useState(false);
 
   const getRoleBadge = (role?: UserRole) => {
     switch (role) {
@@ -106,9 +107,19 @@ export const Navbar: React.FC<Props> = ({
             onClick={() => handleNavClick('top')}
             className="flex items-center gap-2.5 shrink-0 cursor-pointer select-none group"
           >
-            <div className="w-10 h-10 shrink-0 rounded-xl bg-blue-900 group-hover:bg-blue-800 text-white flex items-center justify-center shadow-xs transition-colors">
-              <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6" />
-            </div>
+            {!emblemFailed ? (
+              <img
+                src="/assets/aistudio/image_d26809be.png"
+                alt="TKTI Yangiyer filiali emblemasi"
+                referrerPolicy="no-referrer"
+                onError={() => setEmblemFailed(true)}
+                className="w-11 h-11 shrink-0 rounded-full object-contain bg-white transition-transform duration-200 group-hover:scale-[1.04]"
+              />
+            ) : (
+              <div className="w-10 h-10 shrink-0 rounded-xl bg-blue-900 group-hover:bg-blue-800 text-white flex items-center justify-center shadow-xs transition-colors">
+                <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6" />
+              </div>
+            )}
             <div className="shrink-0">
               <span className="text-sm sm:text-base font-black text-slate-900 tracking-tight block leading-tight whitespace-nowrap">
                 IQTIDORLI TALABALAR
