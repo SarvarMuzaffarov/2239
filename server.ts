@@ -1040,6 +1040,38 @@ async function startServer() {
   // Shared cached public feed endpoint (eliminates per-visitor DB reads & heavy blobs)
   app.all('/api/public-feed', (req, res) => publicFeedHandler(req, res));
 
+  // Dynamic SEO endpoints (sitemap.xml, news-sitemap.xml, rss.xml & SSR item pages)
+  app.get('/sitemap.xml', (req, res) =>
+    publicFeedHandler({ ...req, url: '/api/public-feed?scope=sitemap', query: { scope: 'sitemap' } }, res)
+  );
+  app.get('/news-sitemap.xml', (req, res) =>
+    publicFeedHandler({ ...req, url: '/api/public-feed?scope=news-sitemap', query: { scope: 'news-sitemap' } }, res)
+  );
+  app.get('/rss.xml', (req, res) =>
+    publicFeedHandler({ ...req, url: '/api/public-feed?scope=rss', query: { scope: 'rss' } }, res)
+  );
+  app.get('/elon/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    return publicFeedHandler(
+      { ...req, url: `/api/public-feed?scope=seo-page&type=announcement&id=${encodeURIComponent(id)}`, query: { scope: 'seo-page', type: 'announcement', id } },
+      res
+    );
+  });
+  app.get('/tadbir/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    return publicFeedHandler(
+      { ...req, url: `/api/public-feed?scope=seo-page&type=event&id=${encodeURIComponent(id)}`, query: { scope: 'seo-page', type: 'event', id } },
+      res
+    );
+  });
+  app.get('/olimpiada/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    return publicFeedHandler(
+      { ...req, url: `/api/public-feed?scope=seo-page&type=olympiad&id=${encodeURIComponent(id)}`, query: { scope: 'seo-page', type: 'olympiad', id } },
+      res
+    );
+  });
+
   // On-demand media delivery endpoint (serves PDFs & avatars lazily outside feed JSON)
   app.all('/api/media', (req, res) => mediaHandler(req, res));
 

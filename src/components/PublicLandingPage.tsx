@@ -761,11 +761,17 @@ export const PublicLandingPage: React.FC<Props> = ({
                               {isOlympiadEvent ? 'Olimpiada · ' : ''}
                               {event.status}
                             </p>
-                            <h4
-                              onClick={() => onOpenEventDetail(event)}
-                              className="text-base font-bold text-slate-900 hover:text-blue-900 cursor-pointer transition-colors leading-snug line-clamp-2"
-                            >
-                              {event.title}
+                            <h4 className="text-base font-bold text-slate-900 hover:text-blue-900 transition-colors leading-snug line-clamp-2">
+                              <a
+                                href={`/tadbir/${encodeURIComponent(event.id)}`}
+                                onClick={e => {
+                                  e.preventDefault();
+                                  onOpenEventDetail(event);
+                                }}
+                                className="hover:text-blue-900"
+                              >
+                                {event.title}
+                              </a>
                             </h4>
 
                             <div className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
@@ -963,11 +969,18 @@ export const PublicLandingPage: React.FC<Props> = ({
                             <span className="font-semibold text-slate-500 truncate">{ol.subject}</span>
                           </div>
 
-                          <h4
-                            onClick={() => (onOpenOlympiadDetail ? onOpenOlympiadDetail(ol) : (onOpenOnlineOlympiads || onOpenLogin)())}
-                            className="text-base font-bold text-slate-900 hover:text-blue-900 transition-colors line-clamp-2 leading-snug cursor-pointer"
-                          >
-                            {ol.title}
+                          <h4 className="text-base font-bold text-slate-900 hover:text-blue-900 transition-colors line-clamp-2 leading-snug">
+                            <a
+                              href={`/olimpiada/${encodeURIComponent(ol.id)}`}
+                              onClick={e => {
+                                e.preventDefault();
+                                if (onOpenOlympiadDetail) onOpenOlympiadDetail(ol);
+                                else (onOpenOnlineOlympiads || onOpenLogin)();
+                              }}
+                              className="hover:text-blue-900"
+                            >
+                              {ol.title}
+                            </a>
                           </h4>
 
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 tabular-nums">
@@ -1116,7 +1129,17 @@ export const PublicLandingPage: React.FC<Props> = ({
                             </div>
 
                             <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-900 leading-snug line-clamp-2 transition-colors">
-                              {ann.title}
+                              <a
+                                href={`/elon/${encodeURIComponent(ann.id)}`}
+                                onClick={e => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onOpenAnnouncementDetail(ann);
+                                }}
+                                className="hover:text-blue-900"
+                              >
+                                {ann.title}
+                              </a>
                             </h4>
 
                             {ann.content && (

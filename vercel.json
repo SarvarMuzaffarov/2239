@@ -12,7 +12,21 @@
       "source": "/sitemap.xml",
       "headers": [
         { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
-        { "key": "Cache-Control", "value": "public, max-age=300, s-maxage=600" }
+        { "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300, stale-while-revalidate=600" }
+      ]
+    },
+    {
+      "source": "/news-sitemap.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300, stale-while-revalidate=600" }
+      ]
+    },
+    {
+      "source": "/rss.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/rss+xml; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300, stale-while-revalidate=600" }
       ]
     },
     {
@@ -24,6 +38,30 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/public-feed?scope=sitemap"
+    },
+    {
+      "source": "/news-sitemap.xml",
+      "destination": "/api/public-feed?scope=news-sitemap"
+    },
+    {
+      "source": "/rss.xml",
+      "destination": "/api/public-feed?scope=rss"
+    },
+    {
+      "source": "/elon/:id",
+      "destination": "/api/public-feed?scope=seo-page&type=announcement&id=:id"
+    },
+    {
+      "source": "/tadbir/:id",
+      "destination": "/api/public-feed?scope=seo-page&type=event&id=:id"
+    },
+    {
+      "source": "/olimpiada/:id",
+      "destination": "/api/public-feed?scope=seo-page&type=olympiad&id=:id"
+    },
     {
       "source": "/api/ai/chat",
       "destination": "/api/chat"
@@ -45,7 +83,7 @@
       "destination": "/api/olympiad?op=:op"
     },
     {
-      "source": "/((?!api/|assets/|robots\\.txt|sitemap\\.xml|manifest\\.json|google[a-z0-9]+\\.html|.*\\.(?:svg|png|jpg|jpeg|webp|ico|xml|txt|json|js|css)$).*)",
+      "source": "/((?!api/|assets/|elon/|tadbir/|olimpiada/|robots\\.txt|sitemap\\.xml|news-sitemap\\.xml|rss\\.xml|manifest\\.json|google[a-z0-9]+\\.html|.*\\.(?:svg|png|jpg|jpeg|webp|ico|xml|txt|json|js|css)$).*)",
       "destination": "/index.html"
     }
   ]

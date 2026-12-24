@@ -989,6 +989,995 @@ async function refreshPublicFeed(forceDeltaRefresh: boolean): Promise<Record<str
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Dynamic SEO Endpoints: sitemap.xml, news-sitemap.xml, rss.xml & SSR pages  */
+/* (Zero extra serverless functions — reuses Neon/snapshot cache & CDN)       */
+/* -------------------------------------------------------------------------- */
+
+const DEFAULT_CANONICAL_ORIGIN = 'https://www.iqtidorlitalabalar.uz';
+const DEFAULT_OG_IMAGE_PATH = '/api/drive/file/1P1nTyVGVE7AH0xCxePi3CnXQJWw3-hCB';
+const SITE_LOGO_PATH = '/assets/aistudio/image_d26809be.png';
+const BRANCH_FALLBACK_IMAGE_PATH = '/assets/aistudio/image_22fe2b54.png';
+
+function getCanonicalOrigin(): string {
+  const configured = String(process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+  if (configured.startsWith('https://')) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:') return parsed.origin;
+    } catch {
+      // ignore invalid env value
+    }
+  }
+  return DEFAULT_CANONICAL_ORIGIN;
+}
+
+function escapeHtml(raw: any): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeXml(raw: any): string {
+  return String(raw ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function safeJsonLd(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function safeAbsoluteUrl(raw: any, origin: string): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (val.startsWith('/api/drive/') || val.startsWith('/assets/')) {
+    return `${origin}${val}`;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function stripWhitespace(raw: any): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function truncateAtWord(raw: string, maxLen: number): string {
+  const clean = stripWhitespace(raw);
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const out = lastSpace > maxLen * 0.55 ? sliced.slice(0, lastSpace) : sliced;
+  return `${out.trim()}…`;
+}
+
+function parseFlexibleDateMs(primary?: any, fallback?: any): number {
+  const candidates = [primary, fallback];
+  for (const raw of candidates) {
+    const str = String(raw || '').trim();
+    if (!str) continue;
+    const direct = Date.parse(str);
+    if (Number.isFinite(direct)) return direct;
+
+    // Handle DD.MM.YYYY or DD/MM/YYYY Uzbek/local dates
+    const dmy = str.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (dmy) {
+      const day = Number(dmy[1]);
+      const month = Number(dmy[2]);
+      const year = Number(dmy[3]);
+      const ms = Date.UTC(year, month - 1, day, 5, 0, 0);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  return 0;
+}
+
+function toIsoDate(ms: number): string {
+  if (!ms || !Number.isFinite(ms)) return new Date().toISOString();
+  return new Date(ms).toISOString();
+}
+
+function toRfc822Date(ms: number): string {
+  if (!ms || !Number.isFinite(ms)) return new Date().toUTCString();
+  return new Date(ms).toUTCString();
+}
+
+function formatSafeLinkifiedParagraphs(rawText: string): string {
+  const normalized = String(rawText || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return '';
+  const blocks = normalized.split(/\n{2,}/).filter(Boolean);
+  return blocks
+    .map(block => {
+      const escaped = escapeHtml(block).replace(/\n/g, '<br />');
+      const withLinks = escaped.replace(
+        /(https?:\/\/[^\s<>"'&]+)/gi,
+        match => {
+          try {
+            const parsed = new URL(match);
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return match;
+            return `<a href="${escapeHtml(parsed.toString())}" target="_blank" rel="noopener noreferrer nofollow" class="inline-link">${match}</a>`;
+          } catch {
+            return match;
+          }
+        }
+      );
+      return `<p>${withLinks}</p>`;
+    })
+    .join('\n');
+}
+
+function getSeoCollectionsData(feed: Record<string, any>) {
+  const events: Record<string, any>[] = (Array.isArray(feed?.events) ? feed.events : []).filter(
+    (e: any) => e && e.id && !e.isDeleted && String(e.title || '').trim()
+  );
+  const announcements: Record<string, any>[] = (Array.isArray(feed?.announcements) ? feed.announcements : []).filter(
+    (a: any) => a && a.id && !a.isDeleted && a.isPublished !== false && String(a.title || '').trim()
+  );
+  const olympiads: Record<string, any>[] = (Array.isArray(feed?.olympiadTests) ? feed.olympiadTests : []).filter(
+    (o: any) => o && o.id && !o.isDeleted && o.status !== 'Qoralama' && String(o.title || '').trim()
+  );
+  return { events, announcements, olympiads };
+}
+
+function buildSitemapXml(feed: Record<string, any>): string {
+  const origin = getCanonicalOrigin();
+  const { events, announcements, olympiads } = getSeoCollectionsData(feed);
+  const nowIso = new Date().toISOString();
+
+  const urls: string[] = [];
+
+  urls.push(`  <url>
+    <loc>${escapeXml(`${origin}/`)}</loc>
+    <lastmod>${escapeXml(nowIso)}</lastmod>
+    <changefreq>hourly</changefreq>
+    <priority>1.0</priority>
+    <image:image>
+      <image:loc>${escapeXml(`${origin}${DEFAULT_OG_IMAGE_PATH}`)}</image:loc>
+      <image:title>${escapeXml('Iqtidorli Talabalar — TKTI Yangiyer filiali portali')}</image:title>
+    </image:image>
+  </url>`);
+
+  for (const ann of announcements) {
+    const id = encodeURIComponent(String(ann.id));
+    const modMs = parseFlexibleDateMs(ann.updatedAt || ann.createdAt, ann.date);
+    const imgUrl = safeAbsoluteUrl(ann.imageUrl, origin);
+    urls.push(`  <url>
+    <loc>${escapeXml(`${origin}/elon/${id}`)}</loc>
+    <lastmod>${escapeXml(modMs ? toIsoDate(modMs) : nowIso)}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>${
+      imgUrl
+        ? `
+    <image:image>
+      <image:loc>${escapeXml(imgUrl)}</image:loc>
+      <image:title>${escapeXml(truncateAtWord(String(ann.title), 120))}</image:title>
+    </image:image>`
+        : ''
+    }
+  </url>`);
+  }
+
+  for (const ev of events) {
+    const id = encodeURIComponent(String(ev.id));
+    const modMs = parseFlexibleDateMs(ev.updatedAt || ev.createdAt, ev.date);
+    const imgUrl = safeAbsoluteUrl(ev.bannerUrl, origin);
+    urls.push(`  <url>
+    <loc>${escapeXml(`${origin}/tadbir/${id}`)}</loc>
+    <lastmod>${escapeXml(modMs ? toIsoDate(modMs) : nowIso)}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>${
+      imgUrl
+        ? `
+    <image:image>
+      <image:loc>${escapeXml(imgUrl)}</image:loc>
+      <image:title>${escapeXml(truncateAtWord(String(ev.title), 120))}</image:title>
+    </image:image>`
+        : ''
+    }
+  </url>`);
+  }
+
+  for (const ol of olympiads) {
+    const id = encodeURIComponent(String(ol.id));
+    const modMs = parseFlexibleDateMs(ol.updatedAt || ol.createdAt, ol.startTime);
+    urls.push(`  <url>
+    <loc>${escapeXml(`${origin}/olimpiada/${id}`)}</loc>
+    <lastmod>${escapeXml(modMs ? toIsoDate(modMs) : nowIso)}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>`);
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${urls.join('\n')}
+</urlset>`;
+}
+
+function buildNewsSitemapXml(feed: Record<string, any>): string {
+  const origin = getCanonicalOrigin();
+  const { events, announcements } = getSeoCollectionsData(feed);
+  const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+  const entries: Array<{ loc: string; title: string; pubMs: number }> = [];
+
+  for (const ann of announcements) {
+    const pubMs = parseFlexibleDateMs(ann.createdAt, ann.date);
+    if (pubMs >= cutoffMs) {
+      entries.push({
+        loc: `${origin}/elon/${encodeURIComponent(String(ann.id))}`,
+        title: stripWhitespace(ann.title),
+        pubMs,
+      });
+    }
+  }
+
+  for (const ev of events) {
+    const pubMs = parseFlexibleDateMs(ev.createdAt, ev.date);
+    if (pubMs >= cutoffMs) {
+      entries.push({
+        loc: `${origin}/tadbir/${encodeURIComponent(String(ev.id))}`,
+        title: stripWhitespace(ev.title),
+        pubMs,
+      });
+    }
+  }
+
+  entries.sort((a, b) => b.pubMs - a.pubMs);
+
+  const itemsXml = entries
+    .slice(0, 1000)
+    .map(
+      entry => `  <url>
+    <loc>${escapeXml(entry.loc)}</loc>
+    <news:news>
+      <news:publication>
+        <news:name>Iqtidorli Talabalar — TKTI Yangiyer filiali</news:name>
+        <news:language>uz</news:language>
+      </news:publication>
+      <news:publication_date>${escapeXml(toIsoDate(entry.pubMs))}</news:publication_date>
+      <news:title>${escapeXml(truncateAtWord(entry.title, 180))}</news:title>
+    </news:news>
+  </url>`
+    )
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+${itemsXml}
+</urlset>`;
+}
+
+function buildRssXml(feed: Record<string, any>): string {
+  const origin = getCanonicalOrigin();
+  const { events, announcements, olympiads } = getSeoCollectionsData(feed);
+  const items: Array<{
+    title: string;
+    link: string;
+    description: string;
+    pubMs: number;
+    category: string;
+    imageUrl: string;
+  }> = [];
+
+  for (const ann of announcements) {
+    const pubMs = parseFlexibleDateMs(ann.createdAt, ann.date) || Date.now();
+    items.push({
+      title: stripWhitespace(ann.title),
+      link: `${origin}/elon/${encodeURIComponent(String(ann.id))}`,
+      description: truncateAtWord(String(ann.content || ann.title), 320),
+      pubMs,
+      category: `E'lon · ${stripWhitespace(ann.audience || 'Umumiy')}`,
+      imageUrl: safeAbsoluteUrl(ann.imageUrl, origin),
+    });
+  }
+
+  for (const ev of events) {
+    const pubMs = parseFlexibleDateMs(ev.createdAt, ev.date) || Date.now();
+    items.push({
+      title: stripWhitespace(ev.title),
+      link: `${origin}/tadbir/${encodeURIComponent(String(ev.id))}`,
+      description: truncateAtWord(String(ev.description || ev.title), 320),
+      pubMs,
+      category: stripWhitespace(ev.eventType || 'Tadbir'),
+      imageUrl: safeAbsoluteUrl(ev.bannerUrl, origin),
+    });
+  }
+
+  for (const ol of olympiads) {
+    const pubMs = parseFlexibleDateMs(ol.createdAt, ol.startTime) || Date.now();
+    items.push({
+      title: stripWhitespace(ol.title),
+      link: `${origin}/olimpiada/${encodeURIComponent(String(ol.id))}`,
+      description: truncateAtWord(
+        String(ol.description || `${ol.subject || 'Fan'} bo‘yicha onlayn olimpiada`),
+        320
+      ),
+      pubMs,
+      category: 'Onlayn olimpiada',
+      imageUrl: '',
+    });
+  }
+
+  items.sort((a, b) => b.pubMs - a.pubMs);
+
+  const itemsXml = items
+    .slice(0, 50)
+    .map(
+      item => `    <item>
+      <title>${escapeXml(item.title)}</title>
+      <link>${escapeXml(item.link)}</link>
+      <guid isPermaLink="true">${escapeXml(item.link)}</guid>
+      <pubDate>${escapeXml(toRfc822Date(item.pubMs))}</pubDate>
+      <category>${escapeXml(item.category)}</category>
+      <description>${escapeXml(item.description)}</description>${
+        item.imageUrl
+          ? `
+      <enclosure url="${escapeXml(item.imageUrl)}" type="image/jpeg" length="0" />`
+          : ''
+      }
+    </item>`
+    )
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Iqtidorli Talabalar — TKTI Yangiyer filiali yangiliklari</title>
+    <link>${escapeXml(`${origin}/`)}</link>
+    <description>Toshkent kimyo-texnologiya instituti Yangiyer filiali iqtidorli talabalari portali: rasmiy e'lonlar, tadbirlar, tanlovlar va onlayn olimpiadalar.</description>
+    <language>uz</language>
+    <lastBuildDate>${escapeXml(toRfc822Date(Date.now()))}</lastBuildDate>
+    <atom:link href="${escapeXml(`${origin}/rss.xml`)}" rel="self" type="application/rss+xml" />
+${itemsXml}
+  </channel>
+</rss>`;
+}
+
+function renderSeoLayoutHtml(opts: {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  ogType: 'article' | 'website';
+  imageUrl: string;
+  imageAlt: string;
+  noindex?: boolean;
+  jsonLd?: Record<string, any> | null;
+  bodyHtml: string;
+}): string {
+  const origin = getCanonicalOrigin();
+  const robots = opts.noindex
+    ? 'noindex, follow'
+    : 'index, follow, max-image-preview:large, max-snippet:-1';
+  const jsonLdScript = opts.jsonLd
+    ? `<script type="application/ld+json">${safeJsonLd(opts.jsonLd)}</script>`
+    : '';
+
+  return `<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <title>${escapeHtml(opts.title)}</title>
+  <meta name="description" content="${escapeHtml(opts.description)}" />
+  <meta name="robots" content="${escapeHtml(robots)}" />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="canonical" href="${escapeHtml(opts.canonicalUrl)}" />
+  <link rel="alternate" type="application/rss+xml" title="Iqtidorli Talabalar — E'lonlar va tadbirlar" href="${escapeHtml(`${origin}/rss.xml`)}" />
+  <link rel="icon" type="image/svg+xml" href="/icon-192.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <meta property="og:site_name" content="Iqtidorli Talabalar – TKTI Yangiyer filiali" />
+  <meta property="og:type" content="${escapeHtml(opts.ogType)}" />
+  <meta property="og:title" content="${escapeHtml(opts.title)}" />
+  <meta property="og:description" content="${escapeHtml(opts.description)}" />
+  <meta property="og:url" content="${escapeHtml(opts.canonicalUrl)}" />
+  <meta property="og:locale" content="uz_UZ" />
+  <meta property="og:image" content="${escapeHtml(opts.imageUrl)}" />
+  <meta property="og:image:alt" content="${escapeHtml(opts.imageAlt)}" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(opts.title)}" />
+  <meta name="twitter:description" content="${escapeHtml(opts.description)}" />
+  <meta name="twitter:image" content="${escapeHtml(opts.imageUrl)}" />
+
+  ${jsonLdScript}
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      line-height: 1.65;
+    }
+    a { color: inherit; }
+    .topbar {
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 14px 20px;
+    }
+    .topbar-inner {
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 15px;
+      color: #1e3a8a;
+    }
+    .brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      object-fit: cover;
+      border: 1px solid #e2e8f0;
+    }
+    .home-link {
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e3a8a;
+      text-decoration: none;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      white-space: nowrap;
+    }
+    .wrap {
+      max-width: 960px;
+      margin: 28px auto 48px;
+      padding: 0 20px;
+    }
+    .breadcrumb {
+      font-size: 12px;
+      color: #64748b;
+      margin-bottom: 16px;
+    }
+    .breadcrumb a { color: #1e3a8a; text-decoration: none; font-weight: 600; }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 20px;
+      overflow: hidden;
+    }
+    .cover {
+      width: 100%;
+      max-height: 440px;
+      object-fit: cover;
+      display: block;
+      background: #f1f5f9;
+    }
+    .content { padding: 28px 32px; }
+    .kicker {
+      font-size: 12px;
+      font-weight: 700;
+      color: #1e3a8a;
+      margin: 0 0 10px;
+    }
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(1.5rem, 3vw, 2.1rem);
+      line-height: 1.2;
+      color: #0f172a;
+      letter-spacing: -0.02em;
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 22px;
+      padding: 14px 18px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      font-size: 13px;
+      color: #334155;
+      margin-bottom: 22px;
+    }
+    .meta strong { color: #0f172a; }
+    .prose {
+      font-size: 15px;
+      color: #1e293b;
+      max-width: 72ch;
+    }
+    .prose p { margin: 0 0 14px; }
+    .inline-link { color: #1e3a8a; font-weight: 600; text-decoration: underline; }
+    .actions {
+      margin-top: 26px;
+      padding-top: 20px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .btn-primary {
+      display: inline-block;
+      background: #1e3a8a;
+      color: #ffffff;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 12px 22px;
+      border-radius: 12px;
+    }
+    .btn-secondary {
+      display: inline-block;
+      background: #ffffff;
+      color: #1e3a8a;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 14px;
+      padding: 12px 20px;
+      border-radius: 12px;
+      border: 1px solid #cbd5e1;
+    }
+    .related {
+      margin-top: 28px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 18px;
+      padding: 20px 24px;
+    }
+    .related h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      color: #0f172a;
+    }
+    .related ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .related li {
+      padding: 10px 0;
+      border-top: 1px solid #f1f5f9;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 14px;
+    }
+    .related li:first-child { border-top: 0; }
+    .related a { color: #1e3a8a; text-decoration: none; font-weight: 600; }
+    .related a:hover { text-decoration: underline; }
+    .related span { color: #64748b; font-size: 12px; white-space: nowrap; }
+    .site-footer {
+      max-width: 960px;
+      margin: 0 auto 40px;
+      padding: 0 20px;
+      font-size: 12px;
+      color: #64748b;
+      text-align: center;
+    }
+    @media (max-width: 640px) {
+      .content { padding: 20px; }
+      .related li { flex-direction: column; gap: 4px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">
+        <img src="${escapeHtml(SITE_LOGO_PATH)}" alt="TKTI Yangiyer filiali" />
+        <span>Iqtidorli Talabalar</span>
+      </a>
+      <a class="home-link" href="/">Bosh sahifa</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    ${opts.bodyHtml}
+  </main>
+
+  <footer class="site-footer">
+    Toshkent kimyo-texnologiya instituti Yangiyer filiali · Iqtidorli talabalar ilmiy va innovatsion platformasi
+  </footer>
+</body>
+</html>`;
+}
+
+function buildSeoPageHtml(
+  feed: Record<string, any>,
+  rawType: string,
+  rawId: string
+): { status: number; html: string } {
+  const origin = getCanonicalOrigin();
+  const type = String(rawType || '').trim().toLowerCase();
+  const id = String(rawId || '').trim().slice(0, 120);
+  const { events, announcements, olympiads } = getSeoCollectionsData(feed);
+  const logoAbsUrl = `${origin}${SITE_LOGO_PATH}`;
+  const defaultImg = `${origin}${BRANCH_FALLBACK_IMAGE_PATH}`;
+
+  const relatedLinksHtml = (() => {
+    const list: Array<{ href: string; title: string; date: string }> = [];
+    for (const a of announcements.slice(0, 3)) {
+      if (type === 'announcement' && String(a.id) === id) continue;
+      list.push({
+        href: `/elon/${encodeURIComponent(String(a.id))}`,
+        title: stripWhitespace(a.title),
+        date: stripWhitespace(a.date || ''),
+      });
+    }
+    for (const e of events.slice(0, 3)) {
+      if (type === 'event' && String(e.id) === id) continue;
+      list.push({
+        href: `/tadbir/${encodeURIComponent(String(e.id))}`,
+        title: stripWhitespace(e.title),
+        date: stripWhitespace(e.date || ''),
+      });
+    }
+    if (list.length === 0) return '';
+    return `<section class="related">
+      <h2>So‘nggi e’lonlar va tadbirlar</h2>
+      <ul>
+        ${list
+          .slice(0, 5)
+          .map(
+            item =>
+              `<li><a href="${escapeHtml(item.href)}">${escapeHtml(item.title)}</a><span>${escapeHtml(item.date)}</span></li>`
+          )
+          .join('\n        ')}
+      </ul>
+    </section>`;
+  })();
+
+  if (type === 'announcement' || type === 'elon') {
+    const ann = announcements.find(a => String(a.id) === id);
+    if (!ann) {
+      return {
+        status: 404,
+        html: renderSeoLayoutHtml({
+          title: "E'lon topilmadi — Iqtidorli Talabalar",
+          description: "So‘ralgan e’lon topilmadi yoki o‘chirilgan.",
+          canonicalUrl: `${origin}/`,
+          ogType: 'website',
+          imageUrl: defaultImg,
+          imageAlt: 'TKTI Yangiyer filiali',
+          noindex: true,
+          bodyHtml: `<div class="card"><div class="content"><h1>E’lon topilmadi</h1><p class="prose">So‘ralgan e’lon mavjud emas yoki arxivga o‘tkazilgan.</p><div class="actions"><a class="btn-primary" href="/">Bosh sahifaga qaytish</a></div></div></div>${relatedLinksHtml}`,
+        }),
+      };
+    }
+
+    const titleText = stripWhitespace(ann.title);
+    const fullTitle = `${truncateAtWord(titleText, 64)} — TKTI Yangiyer filiali`;
+    const desc = truncateAtWord(String(ann.content || titleText), 158);
+    const canonicalUrl = `${origin}/elon/${encodeURIComponent(String(ann.id))}`;
+    const imageUrl = safeAbsoluteUrl(ann.imageUrl, origin) || defaultImg;
+    const pubMs = parseFlexibleDateMs(ann.createdAt, ann.date);
+    const modMs = parseFlexibleDateMs(ann.updatedAt || ann.createdAt, ann.date) || pubMs;
+    const portalUrl = `/#announcement/${encodeURIComponent(String(ann.id))}`;
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'NewsArticle',
+          headline: truncateAtWord(titleText, 110),
+          description: desc,
+          image: [imageUrl],
+          datePublished: pubMs ? toIsoDate(pubMs) : undefined,
+          dateModified: modMs ? toIsoDate(modMs) : undefined,
+          inLanguage: 'uz',
+          mainEntityOfPage: { '@type': 'WebPage', '@id': canonicalUrl },
+          author: {
+            '@type': 'Person',
+            name: stripWhitespace(ann.createdByName || ann.createdBy || 'TKTI Yangiyer filiali ma’muriyati'),
+          },
+          publisher: {
+            '@type': 'EducationalOrganization',
+            name: 'Toshkent kimyo-texnologiya instituti Yangiyer filiali',
+            logo: { '@type': 'ImageObject', url: logoAbsUrl },
+          },
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Bosh sahifa', item: `${origin}/` },
+            { '@type': 'ListItem', position: 2, name: "E'lonlar", item: `${origin}/#elonlar` },
+            { '@type': 'ListItem', position: 3, name: titleText, item: canonicalUrl },
+          ],
+        },
+      ],
+    };
+
+    const bodyHtml = `<nav class="breadcrumb"><a href="/">Bosh sahifa</a> · <a href="/#elonlar">Universitet e’lonlari</a></nav>
+    <article class="card">
+      <img class="cover" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(titleText)}" referrerpolicy="no-referrer" />
+      <div class="content">
+        <p class="kicker">Rasmiy e’lon · ${escapeHtml(stripWhitespace(ann.audience || 'Barcha foydalanuvchilar'))}</p>
+        <h1>${escapeHtml(titleText)}</h1>
+        <div class="meta">
+          <span><strong>Sana:</strong> ${escapeHtml(stripWhitespace(ann.date || '—'))}</span>
+          <span><strong>Muallif:</strong> ${escapeHtml(stripWhitespace(ann.createdByName || ann.createdBy || 'Filial ma’muriyati'))}</span>
+        </div>
+        <div class="prose">${formatSafeLinkifiedParagraphs(String(ann.content || ''))}</div>
+        <div class="actions">
+          <a class="btn-primary" href="${escapeHtml(portalUrl)}">Portalda ochish</a>
+          <a class="btn-secondary" href="/">Barcha yangiliklar</a>
+        </div>
+      </div>
+    </article>
+    ${relatedLinksHtml}`;
+
+    return {
+      status: 200,
+      html: renderSeoLayoutHtml({
+        title: fullTitle,
+        description: desc,
+        canonicalUrl,
+        ogType: 'article',
+        imageUrl,
+        imageAlt: titleText,
+        jsonLd,
+        bodyHtml,
+      }),
+    };
+  }
+
+  if (type === 'event' || type === 'tadbir') {
+    const ev = events.find(e => String(e.id) === id);
+    if (!ev) {
+      return {
+        status: 404,
+        html: renderSeoLayoutHtml({
+          title: 'Tadbir topilmadi — Iqtidorli Talabalar',
+          description: 'So‘ralgan tadbir topilmadi yoki o‘chirilgan.',
+          canonicalUrl: `${origin}/`,
+          ogType: 'website',
+          imageUrl: defaultImg,
+          imageAlt: 'TKTI Yangiyer filiali',
+          noindex: true,
+          bodyHtml: `<div class="card"><div class="content"><h1>Tadbir topilmadi</h1><p class="prose">So‘ralgan tadbir yoki tanlov mavjud emas.</p><div class="actions"><a class="btn-primary" href="/">Bosh sahifaga qaytish</a></div></div></div>${relatedLinksHtml}`,
+        }),
+      };
+    }
+
+    const titleText = stripWhitespace(ev.title);
+    const fullTitle = `${truncateAtWord(titleText, 64)} — TKTI Yangiyer filiali`;
+    const desc = truncateAtWord(String(ev.description || titleText), 158);
+    const canonicalUrl = `${origin}/tadbir/${encodeURIComponent(String(ev.id))}`;
+    const imageUrl = safeAbsoluteUrl(ev.bannerUrl, origin) || defaultImg;
+    const startMs = parseFlexibleDateMs(ev.date, ev.createdAt);
+    const portalUrl = `/#event/${encodeURIComponent(String(ev.id))}`;
+    const docUrl = safeAbsoluteUrl(ev.documentUrl, origin);
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'Event',
+          name: titleText,
+          description: desc,
+          image: [imageUrl],
+          startDate: startMs ? toIsoDate(startMs) : undefined,
+          ...(ev.status !== 'Yakunlangan'
+            ? { eventStatus: 'https://schema.org/EventScheduled' }
+            : {}),
+          eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
+          location: {
+            '@type': 'Place',
+            name: stripWhitespace(ev.location || 'TKTI Yangiyer filiali'),
+            address: {
+              '@type': 'PostalAddress',
+              addressLocality: 'Yangiyer',
+              addressRegion: 'Sirdaryo viloyati',
+              addressCountry: 'UZ',
+            },
+          },
+          organizer: {
+            '@type': 'EducationalOrganization',
+            name: 'Toshkent kimyo-texnologiya instituti Yangiyer filiali',
+            url: `${origin}/`,
+          },
+          isAccessibleForFree: true,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: 'UZS',
+            availability: 'https://schema.org/InStock',
+            url: canonicalUrl,
+          },
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Bosh sahifa', item: `${origin}/` },
+            { '@type': 'ListItem', position: 2, name: 'Tadbirlar', item: `${origin}/#tadbirlar` },
+            { '@type': 'ListItem', position: 3, name: titleText, item: canonicalUrl },
+          ],
+        },
+      ],
+    };
+
+    const bodyHtml = `<nav class="breadcrumb"><a href="/">Bosh sahifa</a> · <a href="/#tadbirlar">Tadbirlar va tanlovlar</a></nav>
+    <article class="card">
+      <img class="cover" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(titleText)}" referrerpolicy="no-referrer" />
+      <div class="content">
+        <p class="kicker">${escapeHtml(stripWhitespace(ev.eventType || 'Tadbir'))} · ${escapeHtml(stripWhitespace(ev.status || 'Rejalashtirilgan'))}</p>
+        <h1>${escapeHtml(titleText)}</h1>
+        <div class="meta">
+          <span><strong>Sana:</strong> ${escapeHtml(stripWhitespace(ev.date || '—'))}</span>
+          ${ev.time ? `<span><strong>Vaqt:</strong> ${escapeHtml(stripWhitespace(ev.time))}</span>` : ''}
+          <span><strong>Manzil:</strong> ${escapeHtml(stripWhitespace(ev.location || 'TKTI Yangiyer filiali'))}</span>
+          ${ev.deadline ? `<span><strong>Muddat:</strong> ${escapeHtml(stripWhitespace(ev.deadline))}</span>` : ''}
+        </div>
+        <div class="prose">${formatSafeLinkifiedParagraphs(String(ev.description || ''))}</div>
+        <div class="actions">
+          <a class="btn-primary" href="${escapeHtml(portalUrl)}">Ro‘yxatdan o‘tish / Portalda ochish</a>
+          ${docUrl ? `<a class="btn-secondary" href="${escapeHtml(docUrl)}" target="_blank" rel="noopener noreferrer">Nizomni ko‘rish</a>` : ''}
+        </div>
+      </div>
+    </article>
+    ${relatedLinksHtml}`;
+
+    return {
+      status: 200,
+      html: renderSeoLayoutHtml({
+        title: fullTitle,
+        description: desc,
+        canonicalUrl,
+        ogType: 'article',
+        imageUrl,
+        imageAlt: titleText,
+        jsonLd,
+        bodyHtml,
+      }),
+    };
+  }
+
+  if (type === 'olympiad' || type === 'olimpiada') {
+    const ol = olympiads.find(o => String(o.id) === id);
+    if (!ol) {
+      return {
+        status: 404,
+        html: renderSeoLayoutHtml({
+          title: 'Olimpiada topilmadi — Iqtidorli Talabalar',
+          description: 'So‘ralgan onlayn olimpiada topilmadi.',
+          canonicalUrl: `${origin}/`,
+          ogType: 'website',
+          imageUrl: defaultImg,
+          imageAlt: 'TKTI Yangiyer filiali',
+          noindex: true,
+          bodyHtml: `<div class="card"><div class="content"><h1>Olimpiada topilmadi</h1><p class="prose">So‘ralgan onlayn olimpiada mavjud emas.</p><div class="actions"><a class="btn-primary" href="/">Bosh sahifaga qaytish</a></div></div></div>${relatedLinksHtml}`,
+        }),
+      };
+    }
+
+    const titleText = stripWhitespace(ol.title);
+    const fullTitle = `${truncateAtWord(titleText, 64)} — Onlayn olimpiada`;
+    const desc = truncateAtWord(
+      String(
+        ol.description ||
+          `${stripWhitespace(ol.subject || 'Fan')} fanidan onlayn olimpiada. ${Number(ol.questionCount || 0)} ta savol, ${Number(ol.durationMinutes || 0)} daqiqa.`
+      ),
+      158
+    );
+    const canonicalUrl = `${origin}/olimpiada/${encodeURIComponent(String(ol.id))}`;
+    const startMs = parseFlexibleDateMs(ol.startTime, ol.createdAt);
+    const endMs = parseFlexibleDateMs(ol.endTime, '');
+    const portalUrl = `/#olympiad/${encodeURIComponent(String(ol.id))}`;
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'Event',
+          name: titleText,
+          description: desc,
+          image: [defaultImg],
+          startDate: startMs ? toIsoDate(startMs) : undefined,
+          endDate: endMs ? toIsoDate(endMs) : undefined,
+          eventAttendanceMode: 'https://schema.org/OnlineEventAttendanceMode',
+          location: {
+            '@type': 'VirtualLocation',
+            url: canonicalUrl,
+          },
+          organizer: {
+            '@type': 'EducationalOrganization',
+            name: 'Toshkent kimyo-texnologiya instituti Yangiyer filiali',
+            url: `${origin}/`,
+          },
+          isAccessibleForFree: true,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: 'UZS',
+            availability: 'https://schema.org/InStock',
+            url: canonicalUrl,
+          },
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Bosh sahifa', item: `${origin}/` },
+            { '@type': 'ListItem', position: 2, name: 'Onlayn olimpiadalar', item: `${origin}/#olimpiadalar` },
+            { '@type': 'ListItem', position: 3, name: titleText, item: canonicalUrl },
+          ],
+        },
+      ],
+    };
+
+    const bodyHtml = `<nav class="breadcrumb"><a href="/">Bosh sahifa</a> · <a href="/#olimpiadalar">Onlayn olimpiadalar</a></nav>
+    <article class="card">
+      <div class="content">
+        <p class="kicker">Onlayn fan olimpiadasi · ${escapeHtml(stripWhitespace(ol.subject || 'Fan'))}</p>
+        <h1>${escapeHtml(titleText)}</h1>
+        <div class="meta">
+          <span><strong>Savollar soni:</strong> ${escapeHtml(String(ol.questionCount || 0))} ta</span>
+          <span><strong>Ajratilgan vaqt:</strong> ${escapeHtml(String(ol.durationMinutes || 0))} daqiqa</span>
+          <span><strong>Maksimal ball:</strong> ${escapeHtml(String(ol.totalPoints || 0))} ball</span>
+        </div>
+        <div class="prose">${formatSafeLinkifiedParagraphs(String(ol.description || ''))}</div>
+        <div class="actions">
+          <a class="btn-primary" href="${escapeHtml(portalUrl)}">Testda qatnashish / Portalda ochish</a>
+          <a class="btn-secondary" href="/">Bosh sahifa</a>
+        </div>
+      </div>
+    </article>
+    ${relatedLinksHtml}`;
+
+    return {
+      status: 200,
+      html: renderSeoLayoutHtml({
+        title: fullTitle,
+        description: desc,
+        canonicalUrl,
+        ogType: 'article',
+        imageUrl: defaultImg,
+        imageAlt: titleText,
+        jsonLd,
+        bodyHtml,
+      }),
+    };
+  }
+
+  return {
+    status: 404,
+    html: renderSeoLayoutHtml({
+      title: 'Sahifa topilmadi — Iqtidorli Talabalar',
+      description: 'So‘ralgan sahifa topilmadi.',
+      canonicalUrl: `${origin}/`,
+      ogType: 'website',
+      imageUrl: defaultImg,
+      imageAlt: 'TKTI Yangiyer filiali',
+      noindex: true,
+      bodyHtml: `<div class="card"><div class="content"><h1>Sahifa topilmadi</h1><p class="prose">Bosh sahifadan so‘nggi e’lonlar va tadbirlarni ko‘rishingiz mumkin.</p><div class="actions"><a class="btn-primary" href="/">Bosh sahifaga qaytish</a></div></div></div>${relatedLinksHtml}`,
+    }),
+  };
+}
+
 export default async function handler(req: any, res: any) {
   setCorsHeaders(res);
 
@@ -1079,17 +2068,74 @@ export default async function handler(req: any, res: any) {
   }
 
   const urlStr = String(req?.url || '');
-  const refreshParam = req?.query?.refresh === '1' || urlStr.includes('refresh=1');
-  const scopeParam = String(req?.query?.scope || '');
-  const scopeFooter = scopeParam === 'footer' || urlStr.includes('scope=footer');
-  const scopeLeaderboard = scopeParam === 'leaderboard' || urlStr.includes('scope=leaderboard');
-  let olympiadIdParam = String(req?.query?.olympiadId || '');
-  if (!olympiadIdParam && urlStr.includes('olympiadId=')) {
+  let parsedReqUrl: URL | null = null;
+  try {
+    parsedReqUrl = new URL(urlStr, 'http://localhost');
+  } catch {
+    parsedReqUrl = null;
+  }
+
+  const refreshParam =
+    req?.query?.refresh === '1' ||
+    parsedReqUrl?.searchParams.get('refresh') === '1';
+  const scopeParam = String(
+    req?.query?.scope || parsedReqUrl?.searchParams.get('scope') || ''
+  ).trim().toLowerCase();
+  const scopeFooter = scopeParam === 'footer';
+  const scopeLeaderboard = scopeParam === 'leaderboard';
+  const olympiadIdParam = String(
+    req?.query?.olympiadId || parsedReqUrl?.searchParams.get('olympiadId') || ''
+  );
+
+  // Dynamic SEO XML / RSS / SSR pages (reuses cached public feed, 0 extra Vercel functions)
+  if (
+    scopeParam === 'sitemap' ||
+    scopeParam === 'news-sitemap' ||
+    scopeParam === 'rss' ||
+    scopeParam === 'seo-page'
+  ) {
     try {
-      const parsedUrl = new URL(urlStr, 'http://localhost');
-      olympiadIdParam = parsedUrl.searchParams.get('olympiadId') || '';
+      const feed = await refreshPublicFeed(false);
+      if (scopeParam === 'sitemap') {
+        const xml = buildSitemapXml(feed);
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+        return typeof res.status === 'function' ? res.status(200).send(xml) : res.end(xml);
+      }
+      if (scopeParam === 'news-sitemap') {
+        const xml = buildNewsSitemapXml(feed);
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+        return typeof res.status === 'function' ? res.status(200).send(xml) : res.end(xml);
+      }
+      if (scopeParam === 'rss') {
+        const xml = buildRssXml(feed);
+        res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+        return typeof res.status === 'function' ? res.status(200).send(xml) : res.end(xml);
+      }
+
+      const seoType = String(
+        req?.query?.type || parsedReqUrl?.searchParams.get('type') || ''
+      );
+      const seoId = String(
+        req?.query?.id || parsedReqUrl?.searchParams.get('id') || ''
+      );
+      const page = buildSeoPageHtml(feed, seoType, seoId);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader(
+        'Cache-Control',
+        page.status === 200
+          ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600'
+          : 'no-store'
+      );
+      return typeof res.status === 'function'
+        ? res.status(page.status).send(page.html)
+        : ((res.statusCode = page.status), res.end(page.html));
     } catch {
-      // ignore URL parse error
+      const fallbackMsg = 'Vaqtinchalik xatolik';
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return typeof res.status === 'function' ? res.status(503).send(fallbackMsg) : ((res.statusCode = 503), res.end(fallbackMsg));
     }
   }
 

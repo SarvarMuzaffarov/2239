@@ -36,9 +36,9 @@ export function getShareUrl(type: ShareEntityType, idOrSlug?: string): string {
 
   switch (type) {
     case 'event':
-      return `${origin}/#event/${encodedId}`;
+      return `${origin}/tadbir/${encodedId}`;
     case 'announcement':
-      return `${origin}/#announcement/${encodedId}`;
+      return `${origin}/elon/${encodedId}`;
     case 'project':
       return `${origin}/#project/${encodedId}`;
     case 'student':
@@ -50,7 +50,7 @@ export function getShareUrl(type: ShareEntityType, idOrSlug?: string): string {
     case 'club':
       return `${origin}/#club/${encodedId}`;
     case 'olympiad':
-      return `${origin}/#olympiad/${encodedId}`;
+      return `${origin}/olimpiada/${encodedId}`;
     case 'togaraklar':
       return `${origin}/#togaraklar`;
     case 'section':

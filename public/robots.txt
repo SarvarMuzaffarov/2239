@@ -1,4 +1,10 @@
 User-agent: *
 Allow: /
+Allow: /api/drive/file/
+Disallow: /api/auth
+Disallow: /api/db
+Disallow: /api/drive/upload
+Disallow: /api/drive/delete
 
 Sitemap: https://www.iqtidorlitalabalar.uz/sitemap.xml
+Sitemap: https://www.iqtidorlitalabalar.uz/news-sitemap.xml
