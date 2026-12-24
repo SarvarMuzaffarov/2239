@@ -55,13 +55,14 @@ import labTechImg from '../assets/images/olympiad_lab_tech_1797682823655.jpg';
 import { AutoLinkedText } from './AutoLinkedText';
 import { ClubsScheduleView } from './ClubsScheduleView';
 import { PollsSection } from './polls/PollsSection';
-import { HomepageHero } from './home/HomepageHero';
+import { HomepageHero, PlatformStatsAndVerifySection } from './home/HomepageHero';
 import {
   ScholarshipsPreviewSection,
   PartnersLinksStrip,
 } from './home/HomepageExtras';
 import { extractCalendarBadge } from './home/dateHelpers';
 import { AnimatedReveal } from './home/HomeMotion';
+import { DirectorMessageSection } from './home/DirectorMessageSection';
 
 const BRANCH_FACADE_IMG = '/assets/aistudio/image_22fe2b54.png';
 
@@ -290,13 +291,11 @@ export const PublicLandingPage: React.FC<Props> = ({
       {/* 1. REDESIGNED HERO, COUNTDOWN, REAL STATS & QUICK VERIFY BAR */}
       <HomepageHero
         currentUser={currentUser}
-        isLoading={isLoading}
         stats={stats}
         olympiads={olympiadTests}
         events={events}
         onOpenLogin={onOpenLogin}
         onOpenRegister={onOpenRegister}
-        onOpenVerifyModal={onOpenVerifyModal}
         onOpenOlympiadDetail={onOpenOlympiadDetail}
         onOpenOnlineOlympiads={onOpenOnlineOlympiads}
         onOpenEventDetail={onOpenEventDetail}
@@ -305,8 +304,10 @@ export const PublicLandingPage: React.FC<Props> = ({
           document.getElementById('tadbirlar')?.scrollIntoView({ behavior: 'smooth' });
         }}
         onChangePublicTab={onChangePublicTab}
-        onShareStats={e => handleCopy(e, 'section', 'statistika', 'Statistika bo‘limi')}
       />
+
+      {/* FILIAL RAHBARIYATI MUROJAATI */}
+      <DirectorMessageSection />
 
       {/* ========================================================================= */}
       {/* 2. ENG FAOL TALABALAR (TOP-3) - ADMINLAR TOMONIDAN BELGILANADI */}
@@ -1231,6 +1232,14 @@ export const PublicLandingPage: React.FC<Props> = ({
 
       {/* 6. FOYDALI HAVOLALAR VA HAMKORLAR PANELI */}
       <PartnersLinksStrip />
+
+      {/* 7. PLATFORMA REAL KO'RSATKICHLARI VA SERTIFIKAT TEKSHIRISH (Sayt muallifidan oldin) */}
+      <PlatformStatsAndVerifySection
+        isLoading={isLoading}
+        stats={stats}
+        onOpenVerifyModal={onOpenVerifyModal}
+        onShareStats={e => handleCopy(e, 'section', 'statistika', 'Statistika bo‘limi')}
+      />
 
       </>
       )}

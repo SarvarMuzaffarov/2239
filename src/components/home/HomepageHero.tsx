@@ -27,18 +27,22 @@ interface RealStats {
 
 interface HomepageHeroProps {
   currentUser: UserAccount | null;
-  isLoading: boolean;
   stats: RealStats;
   olympiads: OlympiadTest[];
   events: EventItem[];
   onOpenLogin: () => void;
   onOpenRegister: () => void;
-  onOpenVerifyModal: (certId?: string) => void;
   onOpenOlympiadDetail?: (ol: OlympiadTest) => void;
   onOpenOnlineOlympiads?: () => void;
   onOpenEventDetail: (event: EventItem) => void;
   onGoToFeedTab: (tab: 'events' | 'olympiads' | 'announcements') => void;
   onChangePublicTab?: (tab: 'home' | 'loyihalar' | 'yonalishlar' | 'togaraklar') => void;
+}
+
+interface PlatformStatsAndVerifyProps {
+  isLoading: boolean;
+  stats: RealStats;
+  onOpenVerifyModal: (certId?: string) => void;
   onShareStats: (e: React.MouseEvent) => void;
 }
 
@@ -66,24 +70,19 @@ type FeaturedItem =
 
 export const HomepageHero: React.FC<HomepageHeroProps> = ({
   currentUser,
-  isLoading,
   stats,
   olympiads,
   events,
   onOpenLogin,
   onOpenRegister,
-  onOpenVerifyModal,
   onOpenOlympiadDetail,
   onOpenOnlineOlympiads,
   onOpenEventDetail,
   onGoToFeedTab,
   onChangePublicTab,
-  onShareStats,
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [verifyCode, setVerifyCode] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const { ref: statsRef, inView: statsInView } = useInViewOnce<HTMLElement>(0.15);
 
   const featured = useMemo<FeaturedItem | null>(() => {
     const now = Date.now();
@@ -157,26 +156,8 @@ export const HomepageHero: React.FC<HomepageHeroProps> = ({
 
   const countdown = featured ? getCountdownParts(featured.targetMs, nowMs) : null;
 
-  const handleVerifySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = verifyCode.trim();
-    onOpenVerifyModal(cleaned || undefined);
-  };
-
-  const statItems = [
-    { label: 'Talaba', value: stats.studentsCount },
-    { label: 'Ilmiy rahbar', value: stats.supervisorsCount },
-    { label: 'Loyiha', value: stats.projectsCount },
-    { label: 'Startap', value: stats.startupsCount },
-    { label: 'Yutuq', value: stats.achievementsCount },
-    { label: 'Sertifikat', value: stats.certificatesCount },
-    { label: 'Tadbir', value: stats.eventsCount },
-  ];
-
   return (
-    <div className="space-y-4">
-      {/* MAIN LIGHT HERO WITH REAL BRANCH PHOTO & COUNTDOWN SPOTLIGHT */}
-      <section className="relative overflow-hidden rounded-3xl bg-slate-50 border border-slate-200/90 text-slate-900 shadow-xs">
+    <section className="relative overflow-hidden rounded-3xl bg-slate-50 border border-slate-200/90 text-slate-900 shadow-xs">
         {/* Background real branch photo with subtle Ken Burns zoom */}
         {!heroImgFailed && (
           <img
@@ -426,7 +407,36 @@ export const HomepageHero: React.FC<HomepageHeroProps> = ({
           </div>
         </div>
       </section>
+  );
+};
 
+export const PlatformStatsAndVerifySection: React.FC<PlatformStatsAndVerifyProps> = ({
+  isLoading,
+  stats,
+  onOpenVerifyModal,
+  onShareStats,
+}) => {
+  const [verifyCode, setVerifyCode] = useState('');
+  const { ref: statsRef, inView: statsInView } = useInViewOnce<HTMLElement>(0.15);
+
+  const handleVerifySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = verifyCode.trim();
+    onOpenVerifyModal(cleaned || undefined);
+  };
+
+  const statItems = [
+    { label: 'Talaba', value: stats.studentsCount },
+    { label: 'Ilmiy rahbar', value: stats.supervisorsCount },
+    { label: 'Loyiha', value: stats.projectsCount },
+    { label: 'Startap', value: stats.startupsCount },
+    { label: 'Yutuq', value: stats.achievementsCount },
+    { label: 'Sertifikat', value: stats.certificatesCount },
+    { label: 'Tadbir', value: stats.eventsCount },
+  ];
+
+  return (
+    <div className="space-y-4">
       {/* REAL STATISTICS STRIP (Unified hairline row with animated count-up) */}
       <section
         id="statistika"
