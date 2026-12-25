@@ -22,6 +22,7 @@ import type {
   UserAccount,
 } from '../../types';
 import { DIRECTIONS, canonicalizeDirection } from '../../constants/directions';
+import { buildEntitySlug } from '../../lib/shareUtils';
 import { AnimatedReveal, useInViewOnce } from './HomeMotion';
 
 /* -------------------------------------------------------------------------- */
@@ -233,6 +234,7 @@ interface ScholarshipsPreviewProps {
   scholarships: ScholarshipProgram[];
   currentUser: UserAccount | null;
   onOpenScholarships: () => void;
+  onOpenScholarshipDetail?: (scholarship: ScholarshipProgram) => void;
 }
 
 const DEFAULT_SCHOLARSHIP_TRACKS = [
@@ -257,6 +259,7 @@ export const ScholarshipsPreviewSection: React.FC<ScholarshipsPreviewProps> = ({
   scholarships,
   currentUser,
   onOpenScholarships,
+  onOpenScholarshipDetail,
 }) => {
   const activePrograms = useMemo(
     () =>
@@ -298,7 +301,9 @@ export const ScholarshipsPreviewSection: React.FC<ScholarshipsPreviewProps> = ({
 
         {activePrograms.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {activePrograms.map(prog => (
+            {activePrograms.map(prog => {
+              const progHref = `/stipendiya/${buildEntitySlug(prog.title, prog.id)}`;
+              return (
               <div
                 key={prog.id}
                 className="home-card-lift rounded-2xl bg-white border border-slate-200/90 hover:border-blue-300 p-5 flex flex-col justify-between gap-4"
@@ -315,7 +320,17 @@ export const ScholarshipsPreviewSection: React.FC<ScholarshipsPreviewProps> = ({
                   </div>
 
                   <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
-                    {prog.title}
+                    <a
+                      href={progHref}
+                      onClick={e => {
+                        e.preventDefault();
+                        if (onOpenScholarshipDetail) onOpenScholarshipDetail(prog);
+                        else onOpenScholarships();
+                      }}
+                      className="hover:text-blue-900 transition-colors"
+                    >
+                      {prog.title}
+                    </a>
                   </h3>
 
                   {prog.amountOrBenefit && (
@@ -333,17 +348,22 @@ export const ScholarshipsPreviewSection: React.FC<ScholarshipsPreviewProps> = ({
                   <span className="text-xs text-slate-500 truncate">
                     {prog.organization || 'TKTI Yangiyer filiali'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={onOpenScholarships}
-                    className="text-xs font-bold text-blue-900 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  <a
+                    href={progHref}
+                    onClick={e => {
+                      e.preventDefault();
+                      if (onOpenScholarshipDetail) onOpenScholarshipDetail(prog);
+                      else onOpenScholarships();
+                    }}
+                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Ariza topshirish</span>
+                    <span>Batafsil</span>
                     <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+                  </a>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

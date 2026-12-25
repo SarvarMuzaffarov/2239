@@ -7,7 +7,8 @@ import { DirectionDetailView } from './components/DirectionDetailView';
 import { PublicEventModal } from './components/PublicEventModal';
 import { PublicProjectModal } from './components/PublicProjectModal';
 import { PublicAnnouncementModal } from './components/PublicAnnouncementModal';
-import { PublicEventPage, PublicAnnouncementPage } from './components/PublicDetailPages';
+import { PublicEventPage, PublicAnnouncementPage, PublicScholarshipPage } from './components/PublicDetailPages';
+import { PublicStudentPage } from './components/PublicStudentPage';
 import { PublicOlympiadModal } from './components/PublicOlympiadModal';
 import { buildEntitySlug, extractIdFromSlug } from './lib/shareUtils';
 import { NotificationToast } from './components/NotificationToast';
@@ -156,6 +157,7 @@ export default function App() {
   const [selectedPublicEvent, setSelectedPublicEvent] = useState<EventItem | null>(null);
   const [selectedPublicProject, setSelectedPublicProject] = useState<ProjectOrStartup | null>(null);
   const [selectedPublicAnnouncement, setSelectedPublicAnnouncement] = useState<Announcement | null>(null);
+  const [selectedPublicScholarship, setSelectedPublicScholarship] = useState<ScholarshipProgram | null>(null);
   const [selectedPublicOlympiad, setSelectedPublicOlympiad] = useState<OlympiadTest | null>(null);
   const [pendingOlympiadId, setPendingOlympiadId] = useState<string | null>(null);
   const [focusedOlympiadId, setFocusedOlympiadId] = useState<string | null>(null);
@@ -202,18 +204,35 @@ export default function App() {
   };
 
   const handleOpenStudentProfile = (studentId: string) => {
+    setSelectedPublicEvent(null);
+    setSelectedPublicAnnouncement(null);
+    setSelectedPublicScholarship(null);
+    setSelectedDirection(null);
     setSelectedStudentIdForProfile(studentId);
-    window.location.hash = `#student/${encodeURIComponent(studentId)}`;
+    if (currentView === 'public' || !currentUser) {
+      const targetStudent = students.find(s => s.id === studentId);
+      const nextPath = `/talaba/${buildEntitySlug(targetStudent?.fullName, studentId)}`;
+      if (window.location.pathname !== nextPath || window.location.hash) {
+        window.history.pushState({ view: 'student', id: studentId }, '', nextPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      window.location.hash = `#student/${encodeURIComponent(studentId)}`;
+    }
   };
 
   const handleCloseStudentProfile = () => {
     setSelectedStudentIdForProfile(null);
-    if (
-      window.location.hash.startsWith('#student/') ||
-      window.location.hash.startsWith('#students/') ||
-      window.location.hash.startsWith('#talaba/')
+    const p = window.location.pathname || '';
+    const h = window.location.hash || '';
+    if (p.startsWith('/talaba/') || p.startsWith('/student/')) {
+      window.history.pushState(null, '', '/');
+    } else if (
+      h.startsWith('#student/') ||
+      h.startsWith('#students/') ||
+      h.startsWith('#talaba/')
     ) {
-      history.replaceState(null, '', window.location.pathname + window.location.search);
+      history.replaceState(null, '', p + window.location.search);
     }
   };
 
@@ -223,7 +242,11 @@ export default function App() {
       p.startsWith('/tadbir/') ||
       p.startsWith('/event/') ||
       p.startsWith('/elon/') ||
-      p.startsWith('/announcement/')
+      p.startsWith('/announcement/') ||
+      p.startsWith('/talaba/') ||
+      p.startsWith('/student/') ||
+      p.startsWith('/stipendiya/') ||
+      p.startsWith('/scholarship/')
     ) {
       window.history.pushState(null, '', '/');
     }
@@ -231,6 +254,7 @@ export default function App() {
 
   const handleOpenEvent = (event: EventItem) => {
     setSelectedPublicAnnouncement(null);
+    setSelectedPublicScholarship(null);
     setSelectedDirection(null);
     setSelectedPublicEvent(event);
     if (currentView === 'public' || !currentUser) {
@@ -261,6 +285,7 @@ export default function App() {
 
   const handleOpenAnnouncement = (ann: Announcement) => {
     setSelectedPublicEvent(null);
+    setSelectedPublicScholarship(null);
     setSelectedDirection(null);
     setSelectedPublicAnnouncement(ann);
     if (currentView === 'public' || !currentUser) {
@@ -289,7 +314,35 @@ export default function App() {
     }
   };
 
-  // Keep browser tab title synced with the currently open public event/announcement page
+  const handleOpenScholarship = (scholarship: ScholarshipProgram) => {
+    setSelectedPublicEvent(null);
+    setSelectedPublicAnnouncement(null);
+    setSelectedStudentIdForProfile(null);
+    setSelectedDirection(null);
+    setSelectedPublicScholarship(scholarship);
+    const nextPath = `/stipendiya/${buildEntitySlug(scholarship.title, scholarship.id)}`;
+    if (window.location.pathname !== nextPath || window.location.hash) {
+      window.history.pushState({ view: 'scholarship', id: scholarship.id }, '', nextPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleCloseScholarship = () => {
+    setSelectedPublicScholarship(null);
+    const p = window.location.pathname || '';
+    const h = window.location.hash || '';
+    if (p.startsWith('/stipendiya/') || p.startsWith('/scholarship/')) {
+      window.history.pushState(null, '', '/');
+    } else if (
+      h.startsWith('#scholarship/') ||
+      h.startsWith('#scholarships/') ||
+      h.startsWith('#stipendiya/')
+    ) {
+      history.replaceState(null, '', p + window.location.search);
+    }
+  };
+
+  // Keep browser tab title synced with the currently open public event/announcement/student/scholarship page
   useEffect(() => {
     if (currentView === 'public' || !currentUser) {
       if (selectedPublicEvent) {
@@ -300,9 +353,28 @@ export default function App() {
         document.title = `${selectedPublicAnnouncement.title} — TKTI Yangiyer filiali`;
         return;
       }
+      if (selectedPublicScholarship) {
+        document.title = `${selectedPublicScholarship.title} — TKTI Yangiyer filiali`;
+        return;
+      }
+      if (selectedStudentIdForProfile) {
+        const st = students.find(s => s.id === selectedStudentIdForProfile);
+        if (st) {
+          document.title = `${st.fullName} — Iqtidorli talaba portfoliosi`;
+          return;
+        }
+      }
     }
     document.title = DEFAULT_DOCUMENT_TITLE;
-  }, [currentView, currentUser, selectedPublicEvent, selectedPublicAnnouncement]);
+  }, [
+    currentView,
+    currentUser,
+    selectedPublicEvent,
+    selectedPublicAnnouncement,
+    selectedPublicScholarship,
+    selectedStudentIdForProfile,
+    students,
+  ]);
 
   const handleOpenProject = (proj: ProjectOrStartup) => {
     setSelectedPublicProject(proj);
@@ -510,24 +582,68 @@ export default function App() {
         }
       }
 
-      // 5. Student profile links: #student/id, /student/id, ?student=id, #talaba/id
+      // 5. Student profile links: #student/id, /talaba/slug--id, /student/id, ?student=id, #talaba/id
       const studentQuery = searchParams.get('student') || searchParams.get('talaba');
-      let targetStudentId: string | null = null;
+      let rawStudentParam: string | null = null;
       if (studentQuery) {
-        targetStudentId = decodeURIComponent(studentQuery.trim());
+        rawStudentParam = studentQuery.trim();
       } else if (hash.startsWith('#student/')) {
-        targetStudentId = decodeURIComponent(hash.replace('#student/', '').trim());
+        rawStudentParam = hash.replace('#student/', '').trim();
       } else if (hash.startsWith('#students/')) {
-        targetStudentId = decodeURIComponent(hash.replace('#students/', '').trim());
+        rawStudentParam = hash.replace('#students/', '').trim();
       } else if (hash.startsWith('#talaba/')) {
-        targetStudentId = decodeURIComponent(hash.replace('#talaba/', '').trim());
+        rawStudentParam = hash.replace('#talaba/', '').trim();
+      } else if (pathname.startsWith('/talaba/')) {
+        rawStudentParam = pathname.replace('/talaba/', '').trim();
       } else if (pathname.startsWith('/student/')) {
-        targetStudentId = decodeURIComponent(pathname.replace('/student/', '').trim());
+        rawStudentParam = pathname.replace('/student/', '').trim();
       }
 
-      if (targetStudentId) {
-        setSelectedStudentIdForProfile(targetStudentId);
+      if (rawStudentParam) {
+        const targetStudentId = extractIdFromSlug(rawStudentParam);
+        const matched = students.find(s => s.id === rawStudentParam || s.id === targetStudentId);
+        setSelectedPublicEvent(null);
+        setSelectedPublicAnnouncement(null);
+        setSelectedPublicScholarship(null);
+        setSelectedDirection(null);
+        setSelectedStudentIdForProfile(matched ? matched.id : targetStudentId);
         return;
+      } else {
+        setSelectedStudentIdForProfile(null);
+      }
+
+      // 5.5. Scholarship direct links: #scholarship/id, /stipendiya/slug--id, /scholarship/id, ?stipendiya=id
+      const scholarshipQuery = searchParams.get('scholarship') || searchParams.get('stipendiya');
+      let rawScholarshipParam: string | null = null;
+      if (scholarshipQuery) {
+        rawScholarshipParam = scholarshipQuery.trim();
+      } else if (hash.startsWith('#scholarship/')) {
+        rawScholarshipParam = hash.replace('#scholarship/', '').trim();
+      } else if (hash.startsWith('#scholarships/')) {
+        rawScholarshipParam = hash.replace('#scholarships/', '').trim();
+      } else if (hash.startsWith('#stipendiya/')) {
+        rawScholarshipParam = hash.replace('#stipendiya/', '').trim();
+      } else if (pathname.startsWith('/stipendiya/')) {
+        rawScholarshipParam = pathname.replace('/stipendiya/', '').trim();
+      } else if (pathname.startsWith('/scholarship/')) {
+        rawScholarshipParam = pathname.replace('/scholarship/', '').trim();
+      }
+
+      if (rawScholarshipParam) {
+        const targetScholarshipId = extractIdFromSlug(rawScholarshipParam);
+        const foundScholarship = scholarships.find(
+          s => s.id === rawScholarshipParam || s.id === targetScholarshipId
+        );
+        if (foundScholarship) {
+          setSelectedPublicEvent(null);
+          setSelectedPublicAnnouncement(null);
+          setSelectedStudentIdForProfile(null);
+          setSelectedDirection(null);
+          setSelectedPublicScholarship(foundScholarship);
+          return;
+        }
+      } else {
+        setSelectedPublicScholarship(null);
       }
 
       // 6. Direction links: #direction/name, /direction/name, ?direction=name
@@ -686,7 +802,7 @@ export default function App() {
       window.removeEventListener('hashchange', handleRouteCheck);
       window.removeEventListener('popstate', handleRouteCheck);
     };
-  }, [events, announcements, projects, olympiadTests]);
+  }, [events, announcements, projects, olympiadTests, scholarships, students]);
 
   // Initial session check + server-side token verification on mount
   useEffect(() => {
@@ -1024,6 +1140,7 @@ export default function App() {
     let unsubOlympiadAttempts = () => {};
     let unsubScholarships = () => {};
     let unsubScholarshipApps = () => {};
+    let unsubPolls = () => {};
     let unsubAdminClubs = () => {};
     let unsubSiteFooter = () => {};
 
@@ -1038,6 +1155,9 @@ export default function App() {
       unsubOlympiadAttempts = subscribeOlympiadAttempts(setOlympiadAttempts, scope);
       unsubScholarships = subscribeScholarships(items => {
         setScholarships(items.filter(s => !s.isDeleted));
+      });
+      unsubPolls = subscribePolls(items => {
+        setPolls(items.filter(p => !p.isDeleted));
       });
       unsubSiteFooter = subscribeSiteFooterSettings(setSiteFooter);
       if (currentUser.role === 'student' || currentUser.role === 'admin' || currentUser.role === 'superAdmin') {
@@ -1096,6 +1216,7 @@ export default function App() {
       unsubOlympiadAttempts();
       unsubScholarships();
       unsubScholarshipApps();
+      unsubPolls();
       unsubAdminClubs();
       unsubSiteFooter();
     };
@@ -1285,8 +1406,8 @@ export default function App() {
         </React.Suspense>
       )}
 
-      {/* Student Full Profile Modal */}
-      {selectedStudentIdForProfile && (
+      {/* Student Full Profile Modal (exclusively inside authenticated dashboards) */}
+      {selectedStudentIdForProfile && currentUser && currentView === 'dashboard' && (
         <React.Suspense fallback={null}>
           <StudentProfileModal
             isOpen={!!selectedStudentIdForProfile}
@@ -1445,6 +1566,8 @@ export default function App() {
           setSelectedDirection(null);
           setSelectedPublicEvent(null);
           setSelectedPublicAnnouncement(null);
+          setSelectedPublicScholarship(null);
+          setSelectedStudentIdForProfile(null);
           clearDetailPathnameIfNeeded();
           if (view === 'public') {
             setPublicSectionMode('home');
@@ -1457,6 +1580,8 @@ export default function App() {
           setSelectedDirection(null);
           setSelectedPublicEvent(null);
           setSelectedPublicAnnouncement(null);
+          setSelectedPublicScholarship(null);
+          setSelectedStudentIdForProfile(null);
           clearDetailPathnameIfNeeded();
           if (sectionId === 'top') {
             setPublicSectionMode('home');
@@ -1491,7 +1616,7 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 safe-area-pb">
+      <main className="flex-1 w-full max-w-[100rem] mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-8 safe-area-pb">
         {/* Loading Spinner */}
         {isAuthLoading ? (
           <div className="flex flex-col items-center justify-center py-24">
@@ -1524,6 +1649,57 @@ export default function App() {
                 relatedAnnouncements={announcements}
                 onBack={handleCloseAnnouncement}
                 onOpenAnnouncement={handleOpenAnnouncement}
+                onNotify={notify}
+              />
+            ) : selectedPublicScholarship ? (
+              <PublicScholarshipPage
+                scholarship={
+                  scholarships.find(s => s.id === selectedPublicScholarship.id) ||
+                  selectedPublicScholarship
+                }
+                relatedScholarships={scholarships}
+                currentUser={currentUser}
+                onBack={handleCloseScholarship}
+                onOpenScholarship={handleOpenScholarship}
+                onApply={() => {
+                  if (currentUser) {
+                    setSelectedPublicScholarship(null);
+                    clearDetailPathnameIfNeeded();
+                    setDashboardInitialTab('scholarships');
+                    setCurrentView('dashboard');
+                  } else {
+                    setAuthInitialTab('login');
+                    setAuthModalOpen(true);
+                  }
+                }}
+                onNotify={notify}
+              />
+            ) : selectedStudentIdForProfile ? (
+              <PublicStudentPage
+                studentId={selectedStudentIdForProfile}
+                students={students}
+                supervisors={supervisors}
+                projects={projects}
+                achievements={achievements}
+                certificates={certificates}
+                languageCertificates={languageCertificates}
+                events={events}
+                onBack={handleCloseStudentProfile}
+                onOpenStudent={handleOpenStudentProfile}
+                onOpenEvent={handleOpenEvent}
+                onOpenPdf={(url, name, size, title) =>
+                  setPdfModalOptions({
+                    isOpen: true,
+                    fileUrl: url,
+                    fileName: name,
+                    fileSize: size,
+                    title,
+                  })
+                }
+                onVerifyCertificate={certNumber => {
+                  setVerifyInitialCertId(certNumber);
+                  setVerifyModalOpen(true);
+                }}
                 onNotify={notify}
               />
             ) : selectedDirection ? (
@@ -1565,6 +1741,7 @@ export default function App() {
                     setAuthModalOpen(true);
                   }
                 }}
+                onOpenScholarshipDetail={handleOpenScholarship}
                 activePublicTab={publicSectionMode}
                 onChangePublicTab={tab => {
                   setPublicSectionMode(tab);
@@ -1780,6 +1957,8 @@ export default function App() {
             setSelectedDirection(null);
             setSelectedPublicEvent(null);
             setSelectedPublicAnnouncement(null);
+            setSelectedPublicScholarship(null);
+            setSelectedStudentIdForProfile(null);
             clearDetailPathnameIfNeeded();
             if (sectionId === 'yonalishlar' || sectionId === 'togaraklar') {
               setPublicSectionMode(sectionId);

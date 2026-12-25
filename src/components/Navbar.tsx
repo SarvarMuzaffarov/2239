@@ -100,7 +100,7 @@ export const Navbar: React.FC<Props> = ({
 
   return (
     <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/90 sticky top-0 z-40 safe-area-pt transition-all">
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-8">
+      <div className="w-full max-w-[100rem] mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16 gap-3">
           {/* Brand Logo & Name */}
           <div

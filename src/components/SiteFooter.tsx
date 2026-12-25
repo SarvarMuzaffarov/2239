@@ -146,7 +146,7 @@ export const SiteFooter: React.FC<Props> = ({
           : 'bg-white border-t border-slate-200 mt-12'
       }
     >
-      <div className={isPreview ? 'p-6 sm:p-8' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12'}>
+      <div className={isPreview ? 'p-6 sm:p-8' : 'w-full max-w-[100rem] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12'}>
         <div
           className={`grid grid-cols-1 gap-8 ${
             showAuthor ? 'md:grid-cols-2 lg:grid-cols-12' : 'md:grid-cols-2 lg:grid-cols-8'

@@ -14,8 +14,12 @@ import {
   Download,
   Ticket,
   User,
+  Award,
+  Building2,
+  GraduationCap,
+  Send,
 } from 'lucide-react';
-import type { Announcement, EventItem, StudentProfile, UserAccount } from '../types';
+import type { Announcement, EventItem, ScholarshipProgram, StudentProfile, UserAccount } from '../types';
 import { registerStudentForEvent, unregisterStudentFromEvent } from '../services/firestoreService';
 import { buildEntitySlug, copyShareLink, getShareUrl } from '../lib/shareUtils';
 import { AutoLinkedText } from './AutoLinkedText';
@@ -638,6 +642,318 @@ export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
                           {item.date}
                         </p>
                       </div>
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+};
+
+interface ScholarshipPageProps {
+  scholarship: ScholarshipProgram;
+  relatedScholarships: ScholarshipProgram[];
+  currentUser: UserAccount | null;
+  onBack: () => void;
+  onOpenScholarship: (scholarship: ScholarshipProgram) => void;
+  onApply: () => void;
+  onNotify?: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+export const PublicScholarshipPage: React.FC<ScholarshipPageProps> = ({
+  scholarship,
+  relatedScholarships,
+  currentUser,
+  onBack,
+  onOpenScholarship,
+  onApply,
+  onNotify,
+}) => {
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const shareUrl = getShareUrl('scholarship', scholarship.id, scholarship.title);
+  const isOpen = scholarship.status === 'Faol';
+  const statusLabel = isOpen
+    ? 'Qabul ochiq'
+    : scholarship.status === 'Qoralama'
+    ? 'Qoralama'
+    : 'Yakunlangan';
+  const statusColor = isOpen
+    ? 'text-emerald-700'
+    : scholarship.status === 'Qoralama'
+    ? 'text-blue-900'
+    : 'text-slate-500';
+
+  const minEligibleCourse = scholarship.eligibleCourses?.length
+    ? Math.min(...scholarship.eligibleCourses)
+    : 1;
+  const courseText =
+    scholarship.eligibleCourses && scholarship.eligibleCourses.length > 0 && minEligibleCourse > 1
+      ? `${minEligibleCourse}-kurs va undan yuqori`
+      : 'Barcha kurslar';
+
+  const otherScholarships = relatedScholarships
+    .filter(item => item.id !== scholarship.id && !item.isDeleted && item.status === 'Faol')
+    .slice(0, 5);
+
+  const handleCopyLink = async () => {
+    const success = await copyShareLink(shareUrl);
+    if (success) {
+      setCopiedLink(true);
+      onNotify?.('success', 'Stipendiya sahifasi havolasi nusxalandi!');
+      setTimeout(() => setCopiedLink(false), 2500);
+    } else {
+      onNotify?.('error', 'Havolani nusxalashda xatolik yuz berdi.');
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-10">
+      {/* Top Back Navigation & Breadcrumb */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:text-blue-900 transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Orqaga — Stipendiyalar</span>
+        </button>
+
+        <nav
+          aria-label="Breadcrumb"
+          className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0"
+        >
+          <button
+            type="button"
+            onClick={onBack}
+            className="hover:text-blue-900 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Bosh sahifa
+          </button>
+          <span aria-hidden="true">/</span>
+          <span className="whitespace-nowrap">Stipendiyalar</span>
+          <span aria-hidden="true">/</span>
+          <span className="font-semibold text-slate-700 truncate max-w-[220px] sm:max-w-[340px]">
+            {scholarship.title}
+          </span>
+        </nav>
+      </div>
+
+      {/* Main Content + Sidebar */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <article className="lg:col-span-8 bg-white rounded-3xl border border-slate-200 overflow-hidden">
+          <div className="h-2 bg-linear-to-r from-blue-900 via-sky-600 to-amber-500" />
+          <div className="p-6 sm:p-8 space-y-6">
+            {/* Status & Category */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className={`font-bold ${statusColor}`}>{statusLabel}</span>
+              <span className="text-slate-300" aria-hidden="true">•</span>
+              <span className="font-semibold text-amber-800">{scholarship.category}</span>
+              {scholarship.deadline && (
+                <>
+                  <span className="text-slate-300" aria-hidden="true">•</span>
+                  <span className="inline-flex items-center gap-1 text-slate-600 font-mono tabular-nums">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Muddat: {scholarship.deadline}</span>
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* Title & Organizer */}
+            <div className="space-y-2">
+              <h1 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight tracking-tight">
+                {scholarship.title}
+              </h1>
+              <p className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-slate-600">
+                <Building2 className="w-4 h-4 text-blue-900 shrink-0" />
+                <span>{scholarship.organization || 'TKTI Yangiyer filiali'}</span>
+              </p>
+            </div>
+
+            {/* Highlight Metrics Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-2xl bg-emerald-50/60 border border-emerald-200/80 p-4 space-y-1">
+                <p className="text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+                  <Award className="w-3.5 h-3.5" />
+                  <span>Imtiyoz / rag‘bat</span>
+                </p>
+                <p className="text-sm font-bold text-slate-900 leading-snug">
+                  {scholarship.amountOrBenefit || 'Belgilangan tartibda'}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-blue-50/60 border border-blue-200/80 p-4 space-y-1">
+                <p className="text-[11px] font-semibold text-blue-900 flex items-center gap-1.5">
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>Qatnashish talabi</span>
+                </p>
+                <p className="text-sm font-bold text-slate-900 leading-snug">{courseText}</p>
+              </div>
+
+              <div className="rounded-2xl bg-amber-50/60 border border-amber-200/80 p-4 space-y-1">
+                <p className="text-[11px] font-semibold text-amber-900 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Oxirgi muddat</span>
+                </p>
+                <p className="text-sm font-bold text-slate-900 font-mono tabular-nums leading-snug">
+                  {scholarship.deadline || 'Belgilanmagan'}
+                </p>
+              </div>
+            </div>
+
+            {/* Full Description */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-100">
+              <h2 className="text-sm font-bold text-slate-900">Dastur haqida batafsil</h2>
+              <div className="text-sm sm:text-[15px] text-slate-700 leading-relaxed whitespace-pre-line">
+                <AutoLinkedText text={scholarship.description} />
+              </div>
+            </div>
+
+            {/* Required Documents */}
+            {scholarship.requirements && (
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/90 p-5 space-y-2">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-blue-900" />
+                  <span>Talab etiladigan hujjatlar</span>
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                  <AutoLinkedText text={scholarship.requirements} />
+                </p>
+              </div>
+            )}
+
+            {/* Eligible Directions */}
+            {scholarship.eligibleDirections && scholarship.eligibleDirections.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <h2 className="text-sm font-bold text-slate-900">Mos ta’lim yo‘nalishlari</h2>
+                <div className="flex flex-wrap gap-2">
+                  {scholarship.eligibleDirections.map(dir => (
+                    <span
+                      key={dir}
+                      className="text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl"
+                    >
+                      {dir}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Actions: Apply + Compact Copy Link */}
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                  copiedLink
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                {copiedLink ? (
+                  <Check className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Copy className="w-4 h-4 text-slate-500" />
+                )}
+                <span>{copiedLink ? 'Nusxalandi' : 'Havolani nusxalash'}</span>
+              </button>
+
+              {isOpen && (
+                <button
+                  type="button"
+                  onClick={onApply}
+                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>
+                    {currentUser ? 'Arizalar bo‘limiga o‘tish' : 'Kirish va ariza topshirish'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </article>
+
+        {/* Sticky Sidebar */}
+        <aside className="lg:col-span-4 space-y-5 lg:sticky lg:top-24">
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
+            <h2 className="text-sm font-bold text-slate-900 pb-3 border-b border-slate-100">
+              Dastur ma’lumotlari
+            </h2>
+            <dl className="space-y-3 text-xs">
+              <div className="flex items-start justify-between gap-3">
+                <dt className="text-slate-500">Holati</dt>
+                <dd className={`font-bold text-right ${statusColor}`}>{statusLabel}</dd>
+              </div>
+              <div className="flex items-start justify-between gap-3">
+                <dt className="text-slate-500">Toifa</dt>
+                <dd className="font-semibold text-slate-900 text-right">{scholarship.category}</dd>
+              </div>
+              <div className="flex items-start justify-between gap-3">
+                <dt className="text-slate-500">Tashkilotchi</dt>
+                <dd className="font-semibold text-slate-900 text-right">
+                  {scholarship.organization || 'TKTI Yangiyer filiali'}
+                </dd>
+              </div>
+              {scholarship.deadline && (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="text-slate-500">Ariza muddati</dt>
+                  <dd className="font-mono font-bold text-slate-900 tabular-nums text-right">
+                    {scholarship.deadline}
+                  </dd>
+                </div>
+              )}
+              {scholarship.maxQuota ? (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="text-slate-500">Kvota</dt>
+                  <dd className="font-bold text-slate-900 tabular-nums text-right">
+                    {scholarship.maxQuota} ta o‘rin
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex items-start justify-between gap-3">
+                <dt className="text-slate-500">Kurs talabi</dt>
+                <dd className="font-semibold text-slate-900 text-right">{courseText}</dd>
+              </div>
+            </dl>
+            <p className="text-[11px] text-slate-500 pt-3 border-t border-slate-100 leading-relaxed">
+              Ariza Google Drive orqali PDF formatda yuboriladi va shaxsiy portfoliongiz bilan birga komissiya tomonidan ko‘rib chiqiladi.
+            </p>
+          </div>
+
+          {otherScholarships.length > 0 && (
+            <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100">
+                <h2 className="text-sm font-bold text-slate-900">Boshqa stipendiyalar va grantlar</h2>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {otherScholarships.map(item => {
+                  const href = `/stipendiya/${buildEntitySlug(item.title, item.id)}`;
+                  return (
+                    <a
+                      key={item.id}
+                      href={href}
+                      onClick={e => {
+                        e.preventDefault();
+                        onOpenScholarship(item);
+                      }}
+                      className="block px-5 py-3.5 hover:bg-slate-50 transition-colors"
+                    >
+                      <p className="text-[11px] font-semibold text-amber-800">{item.category}</p>
+                      <p className="text-xs font-bold text-slate-900 hover:text-blue-900 leading-snug line-clamp-2 mt-0.5">
+                        {item.title}
+                      </p>
+                      {item.deadline && (
+                        <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
+                          Muddat: {item.deadline}
+                        </p>
+                      )}
                     </a>
                   );
                 })}

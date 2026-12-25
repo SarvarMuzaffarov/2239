@@ -16,6 +16,13 @@
     width: 100%;
   }
 
+  /* Proportionally scale typography, icons, spacing, and cards on wide desktop monitors */
+  @media (min-width: 1440px) {
+    html {
+      font-size: clamp(16px, 0.45vw + 9.52px, 19px);
+    }
+  }
+
   body {
     font-family: var(--font-sans);
     overflow-x: hidden;
@@ -195,4 +202,58 @@
     transform-origin: left center;
     transition: transform 0.75s cubic-bezier(0.16, 1, 0.3, 1);
   }
+
+  @keyframes directorAmbientDrift {
+    0% {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    100% {
+      transform: translate3d(14px, -10px, 0) scale(1.06);
+    }
+  }
+
+  @keyframes directorPortraitBreathe {
+    from {
+      transform: scale(1);
+    }
+    to {
+      transform: scale(1.035);
+    }
+  }
+
+  @keyframes directorRuleReveal {
+    from {
+      transform: scaleX(0);
+      opacity: 0.4;
+    }
+    to {
+      transform: scaleX(1);
+      opacity: 1;
+    }
+  }
+
+  .director-ambient-drift {
+    animation: directorAmbientDrift 16s ease-in-out infinite alternate;
+    will-change: transform;
+  }
+
+  .director-ambient-drift-reverse {
+    animation: directorAmbientDrift 19s ease-in-out infinite alternate-reverse;
+    will-change: transform;
+  }
+
+  .director-portrait-breathe {
+    animation: directorPortraitBreathe 18s ease-in-out infinite alternate;
+    will-change: transform;
+  }
+
+  .home-reveal-visible .director-rule-reveal {
+    transform-origin: left center;
+    animation: directorRuleReveal 0.75s cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+  }
+}
+
+.director-dot-pattern {
+  background-image: radial-gradient(rgba(30, 58, 138, 0.085) 1px, transparent 1px);
+  background-size: 22px 22px;
 }

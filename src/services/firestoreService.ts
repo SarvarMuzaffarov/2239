@@ -4788,6 +4788,7 @@ export async function createScholarship(
   }) as ScholarshipProgram;
 
   offlineStore.saveItem('scholarships', payload);
+  notifyCollectionMutated('scholarships');
   await persistSetWithOutbox('scholarships', ref.id, payload, false, 6000);
   await logAuditAction(actor, 'Stipendiya/grant dasturi yaratildi', 'scholarships', ref.id, payload.title);
   return payload;
@@ -4804,6 +4805,7 @@ export async function updateScholarship(
   if (existing) {
     offlineStore.saveItem('scholarships', { ...existing, ...patch });
   }
+  notifyCollectionMutated('scholarships');
   await persistSetWithOutbox('scholarships', id, patch, true, 6000);
   await logAuditAction(actor, 'Stipendiya/grant dasturi yangilandi', 'scholarships', id, updates.title || existing?.title || id);
 }

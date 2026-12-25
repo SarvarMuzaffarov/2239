@@ -37,6 +37,24 @@ interface PollsSectionProps {
   }) => void;
 }
 
+function isPollExpired(closesAt?: string): boolean {
+  if (!closesAt) return false;
+  const raw = String(closesAt).trim();
+  if (!raw) return false;
+  // Date-only strings (YYYY-MM-DD) or UTC-midnight ISO strings should remain open through the end of that day
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const [y, m, d] = raw.split('-').map(Number);
+    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime() < Date.now();
+  }
+  const midnightMatch = raw.match(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?Z$/);
+  if (midnightMatch) {
+    const [y, m, d] = midnightMatch[1].split('-').map(Number);
+    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime() < Date.now();
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && parsed < Date.now();
+}
+
 function getPublicVoterKey(): string {
   try {
     const key = 'iqtidor_public_voter_id_v1';
@@ -92,21 +110,34 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
       })
       .filter(p => {
         if (isPublicContext) {
-          const isExpired = Boolean(p.closesAt && Date.parse(p.closesAt) < Date.now());
-          return p.targetAudience === 'Ommaviy' && p.status === 'Faol' && !isExpired;
+          const isExpired = isPollExpired(p.closesAt);
+          const isActiveStatus = p.status === 'Faol' || !p.status;
+          const isPublicAudience =
+            !p.targetAudience || p.targetAudience === 'Ommaviy' || p.targetAudience === 'Barchaga';
+          return isPublicAudience && isActiveStatus && !isExpired;
         }
         if (isAdmin) return true;
         if (role === 'student') {
-          return p.targetAudience === 'Barchaga' || p.targetAudience === 'Talabalar' || p.targetAudience === 'Ommaviy';
+          return (
+            !p.targetAudience ||
+            p.targetAudience === 'Barchaga' ||
+            p.targetAudience === 'Talabalar' ||
+            p.targetAudience === 'Ommaviy'
+          );
         }
         if (role === 'supervisor') {
-          return p.targetAudience === 'Barchaga' || p.targetAudience === 'Ilmiy rahbarlar' || p.targetAudience === 'Ommaviy';
+          return (
+            !p.targetAudience ||
+            p.targetAudience === 'Barchaga' ||
+            p.targetAudience === 'Ilmiy rahbarlar' ||
+            p.targetAudience === 'Ommaviy'
+          );
         }
-        return p.targetAudience === 'Ommaviy';
+        return !p.targetAudience || p.targetAudience === 'Ommaviy' || p.targetAudience === 'Barchaga';
       })
       .filter(p => {
         if (isPublicContext || statusFilter === 'all') return true;
-        const isExpired = Boolean(p.closesAt && Date.parse(p.closesAt) < Date.now());
+        const isExpired = isPollExpired(p.closesAt);
         const isClosed = p.status !== 'Faol' || isExpired;
         return statusFilter === 'active' ? !isClosed : isClosed;
       });
@@ -177,7 +208,7 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
           allowMultiple,
           targetAudience,
           status: 'Faol',
-          ...(closesAt ? { closesAt: new Date(closesAt).toISOString() } : {}),
+          ...(closesAt ? { closesAt: new Date(`${closesAt}T23:59:59`).toISOString() } : {}),
           createdBy: currentUser.id,
           createdByName: currentUser.fullName,
         },
@@ -340,10 +371,10 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
               </div>
               <div>
                 <h4 className="text-sm font-bold text-slate-900">
-                  Hozircha faol ommaviy so‘rovnoma yo‘q
+                  Hozircha faol so‘rovnoma mavjud emas
                 </h4>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Admin panelidan «Ommaviy» auditoriyali so‘rovnoma yaratilganda bu yerda avtomatik ko‘rinadi.
+                  Admin panelidan «Ommaviy» yoki «Barchaga» auditoriyali faol so‘rovnoma yaratilganda bu yerda avtomatik ko‘rinadi.
                 </p>
               </div>
             </div>
@@ -387,7 +418,7 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
 
             const hasVoted = Boolean((myServerVote && myServerVote.length > 0) || (myLocalVote && myLocalVote.length > 0));
             const votedOptionSet = new Set(myServerVote || myLocalVote || []);
-            const isExpired = Boolean(poll.closesAt && Date.parse(poll.closesAt) < Date.now());
+            const isExpired = isPollExpired(poll.closesAt);
             const isClosed = poll.status !== 'Faol' || isExpired;
             const showResults = hasVoted || isClosed || isAdmin;
             const totalVotes = Math.max(
@@ -652,10 +683,10 @@ export const PollsSection: React.FC<PollsSectionProps> = ({
                     onChange={e => setTargetAudience(e.target.value as any)}
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
                   >
-                    <option value="Barchaga">Barcha (Talaba va Rahbarlar)</option>
+                    <option value="Ommaviy">Ommaviy (Bosh sahifada ham)</option>
+                    <option value="Barchaga">Barchaga (Bosh sahifa + Talaba va Rahbarlar)</option>
                     <option value="Talabalar">Faqat talabalar</option>
                     <option value="Ilmiy rahbarlar">Faqat ilmiy rahbarlar</option>
-                    <option value="Ommaviy">Ommaviy (Bosh sahifada ham)</option>
                   </select>
                 </div>
 

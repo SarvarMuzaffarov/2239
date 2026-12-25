@@ -87,6 +87,7 @@ interface Props {
   onOpenOnlineOlympiads?: () => void;
   onOpenOlympiadDetail?: (olympiad: OlympiadTest) => void;
   onOpenScholarships?: () => void;
+  onOpenScholarshipDetail?: (scholarship: ScholarshipProgram) => void;
   onSelectDirection?: (direction: string) => void;
   onOpenEventDetail: (event: EventItem) => void;
   onOpenProjectDetail: (project: ProjectOrStartup) => void;
@@ -123,6 +124,7 @@ export const PublicLandingPage: React.FC<Props> = ({
   onOpenOnlineOlympiads,
   onOpenOlympiadDetail,
   onOpenScholarships,
+  onOpenScholarshipDetail,
   onSelectDirection,
   onOpenEventDetail,
   onOpenProjectDetail,
@@ -358,23 +360,14 @@ export const PublicLandingPage: React.FC<Props> = ({
             {topActiveStudents.map(st => {
               const rank = st.topStudentRank || 1;
               const supervisor = supervisors.find(s => s.id === st.supervisorId);
-              const approvedAchCount = achievements.filter(
-                a => a.studentId === st.id && a.status === 'Tasdiqlangan'
-              ).length;
-              const approvedProjCount = projects.filter(
-                p => p.studentId === st.id && p.status === 'Tasdiqlangan'
-              ).length;
-              const certCount = certificates.filter(
-                c => c.studentId === st.id || (c.studentName && c.studentName.toLowerCase() === st.fullName.toLowerCase())
-              ).length;
 
               const isFirst = rank === 1;
               const isSecond = rank === 2;
 
               const borderStyle = isFirst
-                ? 'border-amber-300 ring-1 ring-amber-400/20 bg-linear-to-b from-amber-50/50 via-white to-amber-50/20'
+                ? 'border-amber-300 ring-1 ring-amber-400/20 bg-linear-to-b from-amber-50/40 via-white to-amber-50/15'
                 : isSecond
-                ? 'border-slate-300 ring-1 ring-slate-300/40 bg-linear-to-b from-slate-50/70 via-white to-slate-50/30'
+                ? 'border-slate-300 ring-1 ring-slate-300/40 bg-linear-to-b from-slate-50/60 via-white to-slate-50/20'
                 : 'border-amber-700/30 ring-1 ring-amber-700/10 bg-linear-to-b from-amber-900/5 via-white to-amber-900/5';
 
               const rankLabel = isFirst
@@ -389,145 +382,108 @@ export const PublicLandingPage: React.FC<Props> = ({
                 ? 'text-slate-700'
                 : 'text-amber-900';
 
-              const avatarRing = isFirst
-                ? 'ring-2 ring-amber-400/60'
-                : isSecond
-                ? 'ring-2 ring-slate-300'
-                : 'ring-2 ring-amber-700/35';
-
-              const stShareUrl = getShareUrl('student', st.id);
-              const isCopied = copiedId === st.id;
+              const stHref = `/talaba/${buildEntitySlug(st.fullName, st.id)}`;
+              const photoSrc = (st.avatarUrl || st.photoURL || '').trim();
+              const initialLetter = (st.fullName || 'T').charAt(0).toUpperCase();
 
               return (
                 <div
                   key={st.id}
-                  className={`home-card-lift home-podium-card rounded-3xl border ${borderStyle} p-5 sm:p-6 flex flex-col justify-between relative group`}
+                  className={`home-card-lift home-podium-card rounded-3xl border ${borderStyle} overflow-hidden flex flex-col justify-between relative group`}
                 >
-                  <div className="space-y-4">
-                    {/* Header: Rank label and Course/Group unboxed */}
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className={`font-extrabold ${rankColor}`}>
-                        {rankLabel}
-                      </span>
-                      <span className="font-mono text-slate-500 tabular-nums shrink-0">
-                        {st.course}-kurs · {st.group}
-                      </span>
-                    </div>
-
-                    {/* Student Info */}
-                    <div className="flex items-center gap-4 pt-1">
+                  <div>
+                    {/* Large Portrait */}
+                    <a
+                      href={stHref}
+                      onClick={e => {
+                        e.preventDefault();
+                        onOpenStudentProfile?.(st.id);
+                      }}
+                      className="block relative aspect-[4/3] w-full bg-slate-100 overflow-hidden"
+                    >
+                      {photoSrc ? (
+                        <img
+                          src={photoSrc}
+                          alt={st.fullName}
+                          referrerPolicy="no-referrer"
+                          onError={e => {
+                            e.currentTarget.style.display = 'none';
+                            const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
+                            if (fallback) fallback.style.display = 'flex';
+                          }}
+                          className="w-full h-full object-cover object-[50%_18%] group-hover:scale-[1.03] transition-transform duration-300 block"
+                        />
+                      ) : null}
                       <div
-                        className={`w-16 h-16 rounded-2xl bg-blue-900 text-white font-black text-xl flex items-center justify-center shrink-0 overflow-hidden shadow-xs ${avatarRing}`}
+                        style={{ display: photoSrc ? 'none' : 'flex' }}
+                        className="absolute inset-0 bg-blue-900/90 text-white font-black text-5xl items-center justify-center"
                       >
-                        {st.avatarUrl || st.photoURL ? (
-                          <img
-                            src={st.avatarUrl || st.photoURL}
-                            alt={st.fullName}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          (st.fullName || 'T').charAt(0).toUpperCase()
-                        )}
+                        {initialLetter}
+                      </div>
+                    </a>
+
+                    {/* Card Body */}
+                    <div className="p-5 sm:p-6 space-y-3">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className={`font-extrabold ${rankColor}`}>
+                          {rankLabel}
+                        </span>
+                        <span className="font-mono text-slate-500 tabular-nums shrink-0">
+                          {st.course}-kurs · {st.group}
+                        </span>
                       </div>
 
-                      <div className="min-w-0">
-                        <h4
-                          onClick={() => onOpenStudentProfile && onOpenStudentProfile(st.id)}
-                          className="text-base sm:text-lg font-black text-slate-900 hover:text-blue-900 cursor-pointer transition-colors leading-snug line-clamp-1"
-                          title={st.fullName}
-                        >
-                          {st.fullName}
+                      <div className="min-w-0 space-y-1">
+                        <h4 className="text-base sm:text-lg font-black text-slate-900 leading-snug line-clamp-2">
+                          <a
+                            href={stHref}
+                            onClick={e => {
+                              e.preventDefault();
+                              onOpenStudentProfile?.(st.id);
+                            }}
+                            className="hover:text-blue-900 transition-colors"
+                            title={st.fullName}
+                          >
+                            {st.fullName}
+                          </a>
                         </h4>
-                        <p className="text-xs text-slate-600 truncate mt-0.5" title={st.facultyOrField}>
+                        <p className="text-xs text-slate-600 truncate" title={st.facultyOrField}>
                           {st.facultyOrField}
                         </p>
                         {supervisor && (
-                          <p className="text-[11px] text-slate-500 truncate mt-0.5" title={supervisor.fullName}>
+                          <p className="text-[11px] text-slate-500 truncate" title={supervisor.fullName}>
                             Rahbar: <span className="font-semibold text-slate-700">{supervisor.fullName}</span>
                           </p>
                         )}
                       </div>
-                    </div>
 
-                    {/* Admin citation / reason */}
-                    {st.topStudentReason && (
-                      <div className="p-3 rounded-2xl bg-white/95 border border-slate-200/90 text-xs text-slate-700 space-y-1 shadow-2xs">
-                        <div className="flex items-center gap-1 text-[10px] font-bold text-amber-800 uppercase tracking-wider">
-                          <Sparkles className="w-3 h-3 text-amber-600" />
-                          <span>Ma’muriyat e’tirofi</span>
+                      {st.topStudentReason && (
+                        <div className="p-3 rounded-2xl bg-white/95 border border-slate-200/90 text-xs text-slate-700 space-y-1 shadow-2xs">
+                          <div className="flex items-center gap-1 text-[10px] font-bold text-amber-800 uppercase tracking-wider">
+                            <Sparkles className="w-3 h-3 text-amber-600" />
+                            <span>Ma’muriyat e’tirofi</span>
+                          </div>
+                          <p className="italic font-medium leading-relaxed text-slate-800">
+                            “{st.topStudentReason}”
+                          </p>
                         </div>
-                        <p className="italic font-medium leading-relaxed text-slate-800">
-                          “{st.topStudentReason}”
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Activity summary pills */}
-                    <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                      <div className="bg-white/95 border border-slate-200/80 rounded-xl p-2 shadow-2xs">
-                        <p className="text-base font-black text-slate-900">{approvedAchCount}</p>
-                        <p className="text-[10px] font-semibold text-slate-500">Yutuqlar</p>
-                      </div>
-                      <div className="bg-white/95 border border-slate-200/80 rounded-xl p-2 shadow-2xs">
-                        <p className="text-base font-black text-slate-900">{approvedProjCount}</p>
-                        <p className="text-[10px] font-semibold text-slate-500">Loyihalar</p>
-                      </div>
-                      <div className="bg-white/95 border border-slate-200/80 rounded-xl p-2 shadow-2xs">
-                        <p className="text-base font-black text-slate-900">{certCount}</p>
-                        <p className="text-[10px] font-semibold text-slate-500">Sertifikatlar</p>
-                      </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Card Action & Share Buttons */}
-                  <div className="pt-4 mt-4 border-t border-slate-200/80 space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenStudentProfile && onOpenStudentProfile(st.id)}
-                      className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 text-blue-900 border border-slate-200/90 hover:border-blue-300 font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99]"
+                  {/* Single bottom action */}
+                  <div className="px-5 sm:px-6 pb-5 sm:pb-6 pt-3 border-t border-slate-200/70">
+                    <a
+                      href={stHref}
+                      onClick={e => {
+                        e.preventDefault();
+                        onOpenStudentProfile?.(st.id);
+                      }}
+                      className="w-full py-2.5 px-4 bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5"
                     >
-                      <span>To‘liq portfolioni ko‘rish</span>
-                      <ChevronRight className="w-4 h-4 text-blue-900" />
-                    </button>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={e => handleCopy(e, 'student', st.id, st.fullName)}
-                        className={`flex-1 py-1.5 px-3 rounded-lg text-[11px] font-semibold border flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          isCopied
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold'
-                            : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
-                        }`}
-                        title="Talaba portfoliosi havolasini nusxalash"
-                      >
-                        {isCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3 text-slate-400" />}
-                        <span>{isCopied ? 'Nusxalandi!' : 'Havolani nusxalash'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          shareToTelegram({
-                            title: `${st.fullName} — Iqtidorli talaba portfoliosi`,
-                            url: stShareUrl,
-                            category: `Oliy e’tirof (${rank}-o‘rin)`,
-                            details: [
-                              `🎓 ${st.course}-kurs, ${st.group}-guruh`,
-                              `📚 Yo‘nalish: ${st.facultyOrField}`,
-                              supervisor ? `👨‍🏫 Rahbar: ${supervisor.fullName}` : '',
-                            ],
-                            extraText: st.topStudentReason || '',
-                          });
-                        }}
-                        className="py-1.5 px-3 rounded-lg text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                        title="Telegramda ulashish"
-                      >
-                        <Send className="w-3 h-3 text-sky-600" />
-                        <span>Telegram</span>
-                      </button>
-                    </div>
+                      <span>Batafsil</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </a>
                   </div>
                 </div>
               );
@@ -1202,6 +1158,7 @@ export const PublicLandingPage: React.FC<Props> = ({
           if (onOpenScholarships) onOpenScholarships();
           else onOpenLogin();
         }}
+        onOpenScholarshipDetail={onOpenScholarshipDetail}
       />
 
       {/* 5. SO'ROVNOMALAR (Real live public voting directly on home) */}
