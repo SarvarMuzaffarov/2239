@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   ExternalLink,
   User,
+  ChevronRight,
 } from 'lucide-react';
 import type { SiteFooterSettings } from '../types';
 import { DEFAULT_SITE_FOOTER_SETTINGS } from '../services/firestoreService';
@@ -21,6 +22,7 @@ interface Props {
   onOpenSettings?: () => void;
   onNavigateSection?: (sectionId: string) => void;
   onOpenVerifyModal?: () => void;
+  onOpenAuthorPage?: () => void;
   isPreview?: boolean;
 }
 
@@ -53,6 +55,7 @@ export const SiteFooter: React.FC<Props> = ({
   onOpenSettings,
   onNavigateSection,
   onOpenVerifyModal,
+  onOpenAuthorPage,
   isPreview = false,
 }) => {
   const data: SiteFooterSettings = {
@@ -361,30 +364,43 @@ export const SiteFooter: React.FC<Props> = ({
                     </p>
                   )}
 
-                  {(telegramHref || phoneHref) && (
-                    <div className="flex flex-wrap items-center gap-2 pt-2">
-                      {telegramHref && (
-                        <a
-                          href={telegramHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 rounded-xl text-xs font-semibold transition-colors shadow-2xs"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>Telegram</span>
-                        </a>
-                      )}
-                      {phoneHref && (
-                        <a
-                          href={phoneHref}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-900 border border-slate-200 rounded-xl text-xs font-semibold transition-colors shadow-2xs"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>Qo‘ng‘iroq</span>
-                        </a>
-                      )}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-2">
+                    {telegramHref && (
+                      <a
+                        href={telegramHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 rounded-xl text-xs font-semibold transition-colors shadow-2xs"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Telegram</span>
+                      </a>
+                    )}
+                    {phoneHref && (
+                      <a
+                        href={phoneHref}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-blue-50 text-blue-900 border border-slate-200 rounded-xl text-xs font-semibold transition-colors shadow-2xs"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        <span>Qo‘ng‘iroq</span>
+                      </a>
+                    )}
+                    {!isPreview && (
+                      <a
+                        href="/muallif"
+                        onClick={e => {
+                          if (onOpenAuthorPage) {
+                            e.preventDefault();
+                            onOpenAuthorPage();
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-3.5 py-1.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition-colors shadow-2xs"
+                      >
+                        <span>Batafsil</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

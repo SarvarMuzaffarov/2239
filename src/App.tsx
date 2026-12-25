@@ -9,6 +9,7 @@ import { PublicProjectModal } from './components/PublicProjectModal';
 import { PublicAnnouncementModal } from './components/PublicAnnouncementModal';
 import { PublicEventPage, PublicAnnouncementPage, PublicScholarshipPage } from './components/PublicDetailPages';
 import { PublicStudentPage } from './components/PublicStudentPage';
+import { PublicAuthorPage } from './components/PublicAuthorPage';
 import { PublicOlympiadModal } from './components/PublicOlympiadModal';
 import { buildEntitySlug, extractIdFromSlug } from './lib/shareUtils';
 import { NotificationToast } from './components/NotificationToast';
@@ -158,6 +159,7 @@ export default function App() {
   const [selectedPublicProject, setSelectedPublicProject] = useState<ProjectOrStartup | null>(null);
   const [selectedPublicAnnouncement, setSelectedPublicAnnouncement] = useState<Announcement | null>(null);
   const [selectedPublicScholarship, setSelectedPublicScholarship] = useState<ScholarshipProgram | null>(null);
+  const [isAuthorPageOpen, setIsAuthorPageOpen] = useState<boolean>(false);
   const [selectedPublicOlympiad, setSelectedPublicOlympiad] = useState<OlympiadTest | null>(null);
   const [pendingOlympiadId, setPendingOlympiadId] = useState<string | null>(null);
   const [focusedOlympiadId, setFocusedOlympiadId] = useState<string | null>(null);
@@ -207,6 +209,7 @@ export default function App() {
     setSelectedPublicEvent(null);
     setSelectedPublicAnnouncement(null);
     setSelectedPublicScholarship(null);
+    setIsAuthorPageOpen(false);
     setSelectedDirection(null);
     setSelectedStudentIdForProfile(studentId);
     if (currentView === 'public' || !currentUser) {
@@ -246,7 +249,11 @@ export default function App() {
       p.startsWith('/talaba/') ||
       p.startsWith('/student/') ||
       p.startsWith('/stipendiya/') ||
-      p.startsWith('/scholarship/')
+      p.startsWith('/scholarship/') ||
+      p === '/muallif' ||
+      p.startsWith('/muallif/') ||
+      p === '/author' ||
+      p.startsWith('/author/')
     ) {
       window.history.pushState(null, '', '/');
     }
@@ -255,6 +262,7 @@ export default function App() {
   const handleOpenEvent = (event: EventItem) => {
     setSelectedPublicAnnouncement(null);
     setSelectedPublicScholarship(null);
+    setIsAuthorPageOpen(false);
     setSelectedDirection(null);
     setSelectedPublicEvent(event);
     if (currentView === 'public' || !currentUser) {
@@ -286,6 +294,7 @@ export default function App() {
   const handleOpenAnnouncement = (ann: Announcement) => {
     setSelectedPublicEvent(null);
     setSelectedPublicScholarship(null);
+    setIsAuthorPageOpen(false);
     setSelectedDirection(null);
     setSelectedPublicAnnouncement(ann);
     if (currentView === 'public' || !currentUser) {
@@ -318,6 +327,7 @@ export default function App() {
     setSelectedPublicEvent(null);
     setSelectedPublicAnnouncement(null);
     setSelectedStudentIdForProfile(null);
+    setIsAuthorPageOpen(false);
     setSelectedDirection(null);
     setSelectedPublicScholarship(scholarship);
     const nextPath = `/stipendiya/${buildEntitySlug(scholarship.title, scholarship.id)}`;
@@ -342,9 +352,38 @@ export default function App() {
     }
   };
 
-  // Keep browser tab title synced with the currently open public event/announcement/student/scholarship page
+  const handleOpenAuthorPage = () => {
+    setCurrentView('public');
+    setSelectedPublicEvent(null);
+    setSelectedPublicAnnouncement(null);
+    setSelectedPublicScholarship(null);
+    setSelectedStudentIdForProfile(null);
+    setSelectedDirection(null);
+    setIsAuthorPageOpen(true);
+    if (window.location.pathname !== '/muallif' || window.location.hash) {
+      window.history.pushState({ view: 'author' }, '', '/muallif');
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleCloseAuthorPage = () => {
+    setIsAuthorPageOpen(false);
+    const p = window.location.pathname || '';
+    const h = window.location.hash || '';
+    if (p === '/muallif' || p.startsWith('/muallif/') || p === '/author' || p.startsWith('/author/')) {
+      window.history.pushState(null, '', '/');
+    } else if (h === '#muallif' || h === '#author') {
+      history.replaceState(null, '', p + window.location.search);
+    }
+  };
+
+  // Keep browser tab title synced with the currently open public event/announcement/student/scholarship/author page
   useEffect(() => {
     if (currentView === 'public' || !currentUser) {
+      if (isAuthorPageOpen) {
+        document.title = `${siteFooter?.authorName || 'Muzaffarov Sarvar'} — Platforma muallifi`;
+        return;
+      }
       if (selectedPublicEvent) {
         document.title = `${selectedPublicEvent.title} — TKTI Yangiyer filiali`;
         return;
@@ -369,6 +408,8 @@ export default function App() {
   }, [
     currentView,
     currentUser,
+    isAuthorPageOpen,
+    siteFooter?.authorName,
     selectedPublicEvent,
     selectedPublicAnnouncement,
     selectedPublicScholarship,
@@ -644,6 +685,27 @@ export default function App() {
         }
       } else {
         setSelectedPublicScholarship(null);
+      }
+
+      // 5.6. Author / creator profile page: /muallif, /author, #muallif, #author
+      if (
+        pathname === '/muallif' ||
+        pathname.startsWith('/muallif/') ||
+        pathname === '/author' ||
+        pathname.startsWith('/author/') ||
+        hash === '#muallif' ||
+        hash === '#author'
+      ) {
+        setSelectedPublicEvent(null);
+        setSelectedPublicAnnouncement(null);
+        setSelectedPublicScholarship(null);
+        setSelectedStudentIdForProfile(null);
+        setSelectedDirection(null);
+        setCurrentView('public');
+        setIsAuthorPageOpen(true);
+        return;
+      } else {
+        setIsAuthorPageOpen(false);
       }
 
       // 6. Direction links: #direction/name, /direction/name, ?direction=name
@@ -1568,6 +1630,7 @@ export default function App() {
           setSelectedPublicAnnouncement(null);
           setSelectedPublicScholarship(null);
           setSelectedStudentIdForProfile(null);
+          setIsAuthorPageOpen(false);
           clearDetailPathnameIfNeeded();
           if (view === 'public') {
             setPublicSectionMode('home');
@@ -1582,6 +1645,7 @@ export default function App() {
           setSelectedPublicAnnouncement(null);
           setSelectedPublicScholarship(null);
           setSelectedStudentIdForProfile(null);
+          setIsAuthorPageOpen(false);
           clearDetailPathnameIfNeeded();
           if (sectionId === 'top') {
             setPublicSectionMode('home');
@@ -1626,7 +1690,13 @@ export default function App() {
         ) : currentView === 'public' || !currentUser ? (
           /* PUBLIC PORTAL: HOMEPAGE OR DIRECTION DETAIL */
           <div className="py-2">
-            {selectedPublicEvent ? (
+            {isAuthorPageOpen ? (
+              <PublicAuthorPage
+                settings={siteFooter}
+                onBack={handleCloseAuthorPage}
+                onNotify={notify}
+              />
+            ) : selectedPublicEvent ? (
               <PublicEventPage
                 event={events.find(e => e.id === selectedPublicEvent.id) || selectedPublicEvent}
                 relatedEvents={events}
@@ -1953,12 +2023,14 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onOpenVerifyModal={() => setVerifyModalOpen(true)}
+          onOpenAuthorPage={handleOpenAuthorPage}
           onNavigateSection={sectionId => {
             setSelectedDirection(null);
             setSelectedPublicEvent(null);
             setSelectedPublicAnnouncement(null);
             setSelectedPublicScholarship(null);
             setSelectedStudentIdForProfile(null);
+            setIsAuthorPageOpen(false);
             clearDetailPathnameIfNeeded();
             if (sectionId === 'yonalishlar' || sectionId === 'togaraklar') {
               setPublicSectionMode(sectionId);

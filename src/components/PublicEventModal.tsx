@@ -193,13 +193,13 @@ export const PublicEventModal: React.FC<Props> = ({
         <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
           {/* Attached Cover Banner */}
           {validBannerUrl && (
-            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-50 flex items-center justify-center p-2">
               <img
                 src={validBannerUrl}
                 alt={event.title}
                 referrerPolicy="no-referrer"
                 onError={() => setFailedBannerUrl(event.bannerUrl || null)}
-                className="w-full max-h-64 object-cover block"
+                className="w-full h-auto max-h-[460px] object-contain mx-auto rounded-xl block"
               />
             </div>
           )}

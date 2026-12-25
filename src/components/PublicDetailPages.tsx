@@ -18,6 +18,8 @@ import {
   Building2,
   GraduationCap,
   Send,
+  X,
+  Maximize2,
 } from 'lucide-react';
 import type { Announcement, EventItem, ScholarshipProgram, StudentProfile, UserAccount } from '../types';
 import { registerStudentForEvent, unregisterStudentFromEvent } from '../services/firestoreService';
@@ -65,6 +67,7 @@ export const PublicEventPage: React.FC<EventPageProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [isDownloadingTicket, setIsDownloadingTicket] = useState(false);
   const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
+  const [isBannerZoomed, setIsBannerZoomed] = useState(false);
 
   const validBannerUrl =
     event.bannerUrl && isSafeImageUrl(event.bannerUrl) && failedBannerUrl !== event.bannerUrl
@@ -190,15 +193,24 @@ export const PublicEventPage: React.FC<EventPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <article className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 overflow-hidden min-w-0">
           {validBannerUrl && (
-            <div className="bg-slate-100 border-b border-slate-200">
+            <button
+              type="button"
+              onClick={() => setIsBannerZoomed(true)}
+              className="group relative w-full bg-slate-50 border-b border-slate-200 flex items-center justify-center p-2 sm:p-3 cursor-zoom-in"
+              title="Rasmni katta ko‘rinishda ochish"
+            >
               <img
                 src={validBannerUrl}
                 alt={event.title}
                 referrerPolicy="no-referrer"
                 onError={() => setFailedBannerUrl(event.bannerUrl || null)}
-                className="w-full max-h-[420px] object-cover block"
+                className="w-full h-auto max-h-[680px] object-contain mx-auto rounded-xl block"
               />
-            </div>
+              <span className="absolute bottom-4 right-4 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/95 border border-slate-200 text-slate-700 text-[11px] font-semibold shadow-sm opacity-90 group-hover:opacity-100 transition-opacity">
+                <Maximize2 className="w-3.5 h-3.5 text-blue-900" />
+                <span>Kattalashtirish</span>
+              </span>
+            </button>
           )}
 
           <div className="p-6 sm:p-8 space-y-6">
@@ -456,6 +468,32 @@ export const PublicEventPage: React.FC<EventPageProps> = ({
           )}
         </aside>
       </div>
+
+      {isBannerZoomed && validBannerUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsBannerZoomed(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={event.title}
+        >
+          <button
+            type="button"
+            onClick={() => setIsBannerZoomed(false)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white hover:bg-slate-100 text-slate-800 flex items-center justify-center shadow-lg cursor-pointer"
+            aria-label="Yopish"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={validBannerUrl}
+            alt={event.title}
+            referrerPolicy="no-referrer"
+            onClick={e => e.stopPropagation()}
+            className="max-w-full max-h-[90vh] object-contain rounded-2xl bg-white shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };
@@ -477,6 +515,7 @@ export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
+  const [isImageZoomed, setIsImageZoomed] = useState(false);
 
   const validImageUrl =
     announcement.imageUrl &&
@@ -534,15 +573,24 @@ export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <article className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 overflow-hidden min-w-0">
           {validImageUrl && (
-            <div className="bg-slate-100 border-b border-slate-200">
+            <button
+              type="button"
+              onClick={() => setIsImageZoomed(true)}
+              className="group relative w-full bg-slate-50 border-b border-slate-200 flex items-center justify-center p-2 sm:p-3 cursor-zoom-in"
+              title="Rasmni katta ko‘rinishda ochish"
+            >
               <img
                 src={validImageUrl}
                 alt={announcement.title}
                 referrerPolicy="no-referrer"
                 onError={() => setFailedImageUrl(announcement.imageUrl || null)}
-                className="w-full max-h-[420px] object-cover block"
+                className="w-full h-auto max-h-[680px] object-contain mx-auto rounded-xl block"
               />
-            </div>
+              <span className="absolute bottom-4 right-4 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/95 border border-slate-200 text-slate-700 text-[11px] font-semibold shadow-sm opacity-90 group-hover:opacity-100 transition-opacity">
+                <Maximize2 className="w-3.5 h-3.5 text-blue-900" />
+                <span>Kattalashtirish</span>
+              </span>
+            </button>
           )}
 
           <div className="p-6 sm:p-8 space-y-6">
@@ -622,7 +670,7 @@ export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
                       }}
                       className="flex items-start gap-3 px-4 py-3.5 hover:bg-slate-50 transition-colors"
                     >
-                      <div className="w-12 h-12 rounded-xl bg-slate-100 overflow-hidden border border-slate-200/70 shrink-0">
+                      <div className="w-14 h-14 rounded-xl bg-slate-50 overflow-hidden border border-slate-200/70 shrink-0 flex items-center justify-center">
                         <img
                           src={thumbSrc}
                           alt={item.title}
@@ -631,7 +679,11 @@ export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
                             const img = e.currentTarget;
                             if (!img.src.endsWith(BRANCH_FACADE_IMG)) img.src = BRANCH_FACADE_IMG;
                           }}
-                          className="w-full h-full object-cover object-[center_30%] block"
+                          className={`w-full h-full block ${
+                            thumbSrc === BRANCH_FACADE_IMG
+                              ? 'object-cover object-[center_30%]'
+                              : 'object-contain p-0.5'
+                          }`}
                         />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -650,6 +702,32 @@ export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
           )}
         </aside>
       </div>
+
+      {isImageZoomed && validImageUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsImageZoomed(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={announcement.title}
+        >
+          <button
+            type="button"
+            onClick={() => setIsImageZoomed(false)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white hover:bg-slate-100 text-slate-800 flex items-center justify-center shadow-lg cursor-pointer"
+            aria-label="Yopish"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={validImageUrl}
+            alt={announcement.title}
+            referrerPolicy="no-referrer"
+            onClick={e => e.stopPropagation()}
+            className="max-w-full max-h-[90vh] object-contain rounded-2xl bg-white shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

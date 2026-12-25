@@ -680,7 +680,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                           {/* Bright cover thumbnail + Calendar date badge */}
                           <div
                             onClick={() => onOpenEventDetail(event)}
-                            className="relative h-32 bg-slate-100 overflow-hidden cursor-pointer"
+                            className="relative aspect-[16/10] bg-slate-50 border-b border-slate-100 overflow-hidden cursor-pointer flex items-center justify-center"
                           >
                             <img
                               src={coverSrc}
@@ -691,7 +691,9 @@ export const PublicLandingPage: React.FC<Props> = ({
                                 const fallback = isOlympiadEvent ? labTechImg : BRANCH_FACADE_IMG;
                                 if (!img.src.endsWith(fallback)) img.src = fallback;
                               }}
-                              className="w-full h-full object-cover object-[center_35%] group-hover:scale-[1.04] transition-transform duration-300"
+                              className={`w-full h-full group-hover:scale-[1.03] transition-transform duration-300 block ${
+                                event.bannerUrl ? 'object-contain p-1.5' : 'object-cover object-[center_35%]'
+                              }`}
                             />
                             {calBadge && (
                               <div className="absolute top-3 left-3 w-12 rounded-xl bg-white/95 border border-slate-200/80 text-slate-900 text-center py-1.5 shadow-sm leading-none">
@@ -1062,7 +1064,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                           onClick={() => onOpenAnnouncementDetail(ann)}
                           className="p-4 hover:bg-slate-50/80 transition-colors cursor-pointer group flex items-start gap-3"
                         >
-                          <div className="w-14 h-14 rounded-xl bg-slate-100 overflow-hidden border border-slate-200/70 shrink-0">
+                          <div className="w-20 h-20 rounded-xl bg-slate-50 overflow-hidden border border-slate-200/70 shrink-0 flex items-center justify-center">
                             <img
                               src={annCoverSrc}
                               alt={ann.title}
@@ -1071,7 +1073,9 @@ export const PublicLandingPage: React.FC<Props> = ({
                                 const img = e.currentTarget;
                                 if (!img.src.endsWith(BRANCH_FACADE_IMG)) img.src = BRANCH_FACADE_IMG;
                               }}
-                              className="w-full h-full object-cover object-[center_30%] block"
+                              className={`w-full h-full block ${
+                                ann.imageUrl ? 'object-contain p-1' : 'object-cover object-[center_30%]'
+                              }`}
                             />
                           </div>
 

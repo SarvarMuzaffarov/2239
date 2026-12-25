@@ -16,7 +16,8 @@ export type ShareEntityType =
   | 'club'
   | 'togaraklar'
   | 'olympiad'
-  | 'scholarship';
+  | 'scholarship'
+  | 'author';
 
 const UZBEK_CYRILLIC_MAP: Record<string, string> = {
   а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j',
@@ -110,6 +111,7 @@ export function getShareUrl(type: ShareEntityType, idOrSlug?: string, title?: st
   if (!idOrSlug) {
     if (type === 'togaraklar') return `${origin}/#togaraklar`;
     if (type === 'olympiad') return `${origin}/#olimpiadalar`;
+    if (type === 'author') return `${origin}/muallif`;
     return `${origin}/#${type}`;
   }
 
@@ -136,6 +138,8 @@ export function getShareUrl(type: ShareEntityType, idOrSlug?: string, title?: st
       return `${origin}/olimpiada/${slugSegment}`;
     case 'scholarship':
       return `${origin}/stipendiya/${slugSegment}`;
+    case 'author':
+      return `${origin}/muallif`;
     case 'togaraklar':
       return `${origin}/#togaraklar`;
     case 'section':
