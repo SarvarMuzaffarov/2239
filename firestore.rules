@@ -1,122 +1,83 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isValidId(docId) {
-      return docId is string
-        && docId.size() >= 1
-        && docId.size() <= 160
-        && docId.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isNum(val) {
-      return val is int || val is float;
-    }
-
-    function isValidOlympiadTest(data) {
-      return data.keys().hasAll(['id', 'title', 'subject', 'mode', 'status', 'durationMinutes', 'questionCount', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
-        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150
-        && data.mode in ['official', 'practice']
-        && data.status in ['Qoralama', 'Faol', 'Yakunlangan']
-        && isNum(data.durationMinutes) && data.durationMinutes >= 1 && data.durationMinutes <= 360
-        && isNum(data.questionCount) && data.questionCount >= 0 && data.questionCount <= 500;
-    }
-
-    function isValidOlympiadAttempt(data) {
-      return data.keys().hasAll(['id', 'olympiadId', 'studentId', 'studentName', 'score', 'totalPoints', 'percentage', 'submittedAt'])
-        && data.id is string && data.id.size() <= 150
-        && data.olympiadId is string && data.olympiadId.size() <= 128
-        && data.studentId is string && data.studentId.size() <= 128
-        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
-        && isNum(data.score) && data.score >= 0
-        && isNum(data.totalPoints) && data.totalPoints >= 0
-        && isNum(data.percentage) && data.percentage >= 0 && data.percentage <= 100;
-    }
-
-    function isValidScholarship(data) {
-      return data.keys().hasAll(['id', 'title', 'organization', 'category', 'deadline', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
-        && data.status in ['Faol', 'Yakunlangan', 'Qoralama'];
-    }
-
-    function isValidScholarshipApplication(data) {
-      return data.keys().hasAll(['id', 'scholarshipId', 'studentId', 'studentName', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 150
-        && data.scholarshipId is string && data.scholarshipId.size() <= 128
-        && data.studentId is string && data.studentId.size() <= 128
-        && data.status is string && data.status.size() >= 1 && data.status.size() <= 40
-        && (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 1000));
-    }
-
-    function isValidPoll(data) {
-      return data.keys().hasAll(['id', 'title', 'status', 'options', 'totalVotes', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
-        && data.status in ['Faol', 'Yakunlangan', 'Qoralama']
-        && data.options is list && data.options.size() >= 2 && data.options.size() <= 12
-        && isNum(data.totalVotes) && data.totalVotes >= 0;
-    }
-
-    function isValidPasswordReset(data) {
-      return data.keys().hasAll(['id', 'phone', 'userId', 'role', 'otpHash', 'expiresAt', 'attempts', 'used', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24
-        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
-        && data.role in ['student', 'supervisor']
-        && data.otpHash is string && data.otpHash.size() == 64
-        && data.expiresAt is string && data.expiresAt.size() <= 64
-        && isNum(data.attempts) && data.attempts >= 0 && data.attempts <= 10
-        && data.used is bool;
-    }
-
-    match /olympiadTests/{olympiadId} {
+    // Public read-only catalog collections (writes are handled exclusively through authenticated backend APIs).
+    match /events/{docId} {
       allow read: if true;
-      allow create: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
-      allow update: if isValidId(olympiadId) && isValidOlympiadTest(request.resource.data);
-      allow delete: if isValidId(olympiadId);
+      allow write: if false;
     }
 
-    match /olympiadAttempts/{attemptId} {
+    match /announcements/{docId} {
       allow read: if true;
-      allow create: if isValidId(attemptId) && isValidOlympiadAttempt(request.resource.data);
-      allow update: if isValidId(attemptId) && isValidOlympiadAttempt(request.resource.data);
-      allow delete: if isValidId(attemptId);
+      allow write: if false;
     }
 
-    match /scholarships/{scholarshipId} {
+    match /clubs/{docId} {
       allow read: if true;
-      allow create: if isValidId(scholarshipId) && isValidScholarship(request.resource.data);
-      allow update: if isValidId(scholarshipId) && isValidScholarship(request.resource.data);
-      allow delete: if isValidId(scholarshipId);
+      allow write: if false;
     }
 
-    match /scholarshipApplications/{applicationId} {
+    match /olympiadTests/{docId} {
       allow read: if true;
-      allow create: if isValidId(applicationId) && isValidScholarshipApplication(request.resource.data);
-      allow update: if isValidId(applicationId) && isValidScholarshipApplication(request.resource.data);
-      allow delete: if isValidId(applicationId);
+      allow write: if false;
     }
 
-    match /polls/{pollId} {
+    match /scholarships/{docId} {
       allow read: if true;
-      allow create: if isValidId(pollId) && isValidPoll(request.resource.data);
-      allow update: if isValidId(pollId) && isValidPoll(request.resource.data);
-      allow delete: if isValidId(pollId);
+      allow write: if false;
     }
 
-    match /passwordResets/{resetId} {
-      allow read: if isValidId(resetId);
-      allow create: if isValidId(resetId) && isValidPasswordReset(request.resource.data);
-      allow update: if isValidId(resetId) && isValidPasswordReset(request.resource.data);
-      allow delete: if isValidId(resetId);
+    match /polls/{docId} {
+      allow read: if true;
+      allow write: if false;
     }
 
-    // Phone+Password role validation and security checks are enforced
-    // by backend service logic and data model constraints.
+    match /featuredStudents/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /siteFooter/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Explicitly deny all direct client access to sensitive/private collections.
+    match /users/{docId} {
+      allow read, write: if false;
+    }
+
+    match /passwordResets/{docId} {
+      allow read, write: if false;
+    }
+
+    match /scholarshipApplications/{docId} {
+      allow read, write: if false;
+    }
+
+    match /olympiadAttempts/{docId} {
+      allow read, write: if false;
+    }
+
+    match /students/{docId} {
+      allow read, write: if false;
+    }
+
+    match /supervisors/{docId} {
+      allow read, write: if false;
+    }
+
+    match /auditLogs/{docId} {
+      allow read, write: if false;
+    }
+
+    match /loginAttempts/{docId} {
+      allow read, write: if false;
+    }
+
+    // Default deny for everything else.
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

@@ -73,9 +73,16 @@ Maqolangiz mavzusini yozsangiz, rejasini birgalikda shakllantiramiz!`;
 Sizga ilmiy rahbar tanlash, IMRAD maqolalari, startaplar, grantlar va ballar tizimi bo‘yicha to‘liq yordam bera olaman. Marhamat, savolingizni yozing!`;
 }
 
+const ALLOWED_ORIGIN_RE =
+  /^https:\/\/(?:www\.)?iqtidorlitalabalar\.uz$|^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:vercel|run)\.app$|^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = String(req?.headers?.origin || '').trim();
+  if (origin && ALLOWED_ORIGIN_RE.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
   res.setHeader(
     'Access-Control-Allow-Headers',

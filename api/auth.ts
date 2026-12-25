@@ -7,9 +7,16 @@ const LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
 let cachedSql: any = null;
 
-function setCorsHeaders(res: any) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+const ALLOWED_ORIGIN_RE =
+  /^https:\/\/(?:www\.)?iqtidorlitalabalar\.uz$|^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:vercel|run)\.app$|^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+
+function setCorsHeaders(req: any, res: any) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (origin && ALLOWED_ORIGIN_RE.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
   res.setHeader('Cache-Control', 'no-store');
@@ -284,7 +291,7 @@ async function resolveLinkedProfileIds(user: Record<string, any>): Promise<{ stu
 }
 
 export default async function handler(req: any, res: any) {
-  setCorsHeaders(res);
+  setCorsHeaders(req, res);
 
   if (req.method === 'OPTIONS') {
     return typeof res.status === 'function' ? res.status(200).end() : res.end();

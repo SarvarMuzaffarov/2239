@@ -655,10 +655,17 @@ async function countNeonDocs(collectionName: string, filters: QueryFilterClause[
   return docs.length;
 }
 
-function setApiHeaders(res: any) {
+const ALLOWED_ORIGIN_RE =
+  /^https:\/\/(?:www\.)?iqtidorlitalabalar\.uz$|^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:vercel|run)\.app$|^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+
+function setApiHeaders(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = String(req?.headers?.origin || '').trim();
+  if (origin && ALLOWED_ORIGIN_RE.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
 }
@@ -1101,7 +1108,7 @@ function sanitizeOrders(rawOrders: unknown): QueryOrderClause[] {
 }
 
 export default async function handler(req: any, res: any) {
-  setApiHeaders(res);
+  setApiHeaders(req, res);
 
   if (req.method === 'OPTIONS') {
     return typeof res.status === 'function' ? res.status(200).end() : res.end();

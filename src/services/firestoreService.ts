@@ -18,6 +18,7 @@ import {
   serverTimestamp,
   runTransaction,
   db,
+  getNeonAuthToken,
   type Unsubscribe,
   type QueryDocumentSnapshot,
   type DocumentData,
@@ -224,9 +225,12 @@ export function notifyCollectionMutated(collectionName: string, extraBody?: Reco
     if (publicFeedBustTimer) clearTimeout(publicFeedBustTimer);
     publicFeedBustTimer = setTimeout(() => {
       publicFeedBustTimer = null;
+      const token = getNeonAuthToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       fetch('/api/public-feed', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ action: 'bust', collection: collectionName, ...(extraBody || {}) }),
       }).catch(() => {});
     }, 300);
@@ -4528,9 +4532,12 @@ export async function submitOlympiadAttempt(
   offlineStore.saveItem('olympiadAttempts', cleanPayload);
   await persistSetWithOutbox('olympiadAttempts', safeId, cleanPayload, true, 8000);
   if (typeof window !== 'undefined' && cleanPayload.olympiadId) {
+    const token = getNeonAuthToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     fetch('/api/public-feed', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         action: 'upsert',
         collection: 'olympiadAttempts',

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { neon } from '@neondatabase/serverless';
@@ -250,12 +251,75 @@ function ensureSnapshotSeeded() {
   }
 }
 
-function setCorsHeaders(res: any) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+const ALLOWED_ORIGIN_RE =
+  /^https:\/\/(?:www\.)?iqtidorlitalabalar\.uz$|^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:vercel|run)\.app$|^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  return ALLOWED_ORIGIN_RE.test(origin.trim());
 }
+
+function setCorsHeaders(req: any, res: any) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+}
+
+interface SessionClaims {
+  uid: string;
+  role: string;
+  stuId?: string;
+  supId?: string;
+}
+
+function getSessionSecret(): string {
+  const explicit = String(process.env.SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+  const dbUrl = getNeonDatabaseUrl() || String(process.env.GOOGLE_DRIVE_SECRET || 'iqtidor-fallback-dev-secret').trim();
+  return crypto.createHmac('sha256', dbUrl).update('iqtidor-session-key-v1').digest('hex');
+}
+
+function verifyBearerToken(authHeader: string | undefined): SessionClaims | null {
+  const raw = String(authHeader || '').trim();
+  if (!raw.toLowerCase().startsWith('bearer ')) return null;
+  const token = raw.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.role !== 'string') return null;
+    if (typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+    return {
+      uid: parsed.uid,
+      role: parsed.role,
+      ...(typeof parsed.stuId === 'string' ? { stuId: parsed.stuId } : {}),
+      ...(typeof parsed.supId === 'string' ? { supId: parsed.supId } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+let lastPollsBustAtMs = 0;
 
 function sendJson(res: any, status: number, payload: Record<string, any>) {
   if (typeof res.status === 'function') {
@@ -2062,7 +2126,7 @@ function buildSeoPageHtml(
 }
 
 export default async function handler(req: any, res: any) {
-  setCorsHeaders(res);
+  setCorsHeaders(req, res);
 
   if (req.method === 'OPTIONS') {
     return typeof res.status === 'function' ? res.status(200).end() : res.end();
@@ -2078,8 +2142,13 @@ export default async function handler(req: any, res: any) {
       }
     }
 
+    const claims = verifyBearerToken(req?.headers?.authorization);
+    const isAdmin = claims?.role === 'admin' || claims?.role === 'superAdmin';
     const col = String(body?.collection || '').trim();
+
     if (col === 'siteFooter') {
+      if (!claims) return sendJson(res, 401, { ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      if (!isAdmin) return sendJson(res, 403, { ok: false, error: 'Ruxsat yo‘q' });
       lastSiteFooterFetchedAtMs = 0;
       if (body?.siteFooter && typeof body.siteFooter === 'object') {
         siteFooterCache = body.siteFooter;
@@ -2090,6 +2159,8 @@ export default async function handler(req: any, res: any) {
     }
 
     if (col === 'featuredStudents') {
+      if (!claims) return sendJson(res, 401, { ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      if (!isAdmin) return sendJson(res, 403, { ok: false, error: 'Ruxsat yo‘q' });
       if (Array.isArray(body?.assignments)) {
         featuredStudentsCache = body.assignments;
         featuredInitialized = true;
@@ -2101,6 +2172,16 @@ export default async function handler(req: any, res: any) {
     }
 
     if (col === 'olympiadAttempts' && body?.olympiadId && body?.attempt?.id) {
+      if (!claims) return sendJson(res, 401, { ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      const targetStuId = String(body.attempt.studentId || '').trim();
+      const targetUserId = String(body.attempt.userId || '').trim();
+      const ownsAttempt =
+        isAdmin ||
+        (claims.stuId && targetStuId === claims.stuId) ||
+        targetUserId === claims.uid ||
+        targetStuId === claims.uid;
+      if (!ownsAttempt) return sendJson(res, 403, { ok: false, error: 'Ruxsat yo‘q' });
+
       const oid = String(body.olympiadId);
       const cachedEntry = leaderboardCache.get(oid);
       if (cachedEntry) {
@@ -2121,7 +2202,21 @@ export default async function handler(req: any, res: any) {
 
     if (isKnownPublicCol) {
       const typedCol = col as AnyPublicCollection;
-      if (body?.doc && body.doc.id) {
+      if (!claims) {
+        // Allow unauthenticated rate-limited invalidation ONLY for public poll votes (never accept client doc payloads).
+        if (typedCol === 'polls' && !body?.doc) {
+          const now = Date.now();
+          if (now - lastPollsBustAtMs >= MIN_BUST_GAP_MS) {
+            lastPollsBustAtMs = now;
+            dirtyCollections.add('polls');
+          }
+          return sendJson(res, 200, { ok: true, invalidated: 'polls' });
+        }
+        return sendJson(res, 401, { ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      }
+
+      // Only admins may upsert directly into the server cache; non-admin updates trigger an authoritative DB refresh.
+      if (isAdmin && body?.doc && body.doc.id) {
         ensureSnapshotSeeded();
         let map = collectionStores.get(typedCol);
         if (!map) {
@@ -2135,6 +2230,9 @@ export default async function handler(req: any, res: any) {
       dirtyCollections.add(typedCol);
       return sendJson(res, 200, { ok: true, invalidated: typedCol });
     }
+
+    if (!claims) return sendJson(res, 401, { ok: false, error: 'Avtorizatsiya talab qilinadi' });
+    if (!isAdmin) return sendJson(res, 403, { ok: false, error: 'Ruxsat yo‘q' });
 
     const now = Date.now();
     if (now - lastBustAtMs >= MIN_BUST_GAP_MS) {

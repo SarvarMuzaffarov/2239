@@ -48,9 +48,42 @@ function parseDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer } | n
   }
 }
 
+const ALLOWED_ORIGIN_RE =
+  /^https:\/\/(?:www\.)?iqtidorlitalabalar\.uz$|^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:vercel|run)\.app$|^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+
+function isSafeRedirectUrl(raw: string): boolean {
+  if (raw.startsWith('/api/drive/file/')) return !raw.includes('..') && !raw.includes('\\');
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = String(req?.headers?.origin || '').trim();
+  if (origin && ALLOWED_ORIGIN_RE.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
 
   if (req.method === 'OPTIONS') {
@@ -123,6 +156,9 @@ export default async function handler(req: any, res: any) {
     }
 
     if (candidate.startsWith('/api/drive/file/') || candidate.startsWith('https://') || candidate.startsWith('http://')) {
+      if (!isSafeRedirectUrl(candidate)) {
+        return res.status(400).json({ error: 'Invalid media redirect URL' });
+      }
       res.setHeader('Cache-Control', 'public, max-age=300');
       res.setHeader('Location', candidate);
       return res.status(302).end();
