@@ -30,7 +30,7 @@ export const PublicAnnouncementModal: React.FC<Props> = ({
       ? announcement.imageUrl
       : '';
 
-  const shareUrl = getShareUrl('announcement', announcement.id);
+  const shareUrl = getShareUrl('announcement', announcement.id, announcement.title);
 
   const handleCopyLink = async () => {
     const success = await copyShareLink(shareUrl);

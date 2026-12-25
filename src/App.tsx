@@ -7,7 +7,9 @@ import { DirectionDetailView } from './components/DirectionDetailView';
 import { PublicEventModal } from './components/PublicEventModal';
 import { PublicProjectModal } from './components/PublicProjectModal';
 import { PublicAnnouncementModal } from './components/PublicAnnouncementModal';
+import { PublicEventPage, PublicAnnouncementPage } from './components/PublicDetailPages';
 import { PublicOlympiadModal } from './components/PublicOlympiadModal';
+import { buildEntitySlug, extractIdFromSlug } from './lib/shareUtils';
 import { NotificationToast } from './components/NotificationToast';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PdfViewerModal } from './components/PdfViewerModal';
@@ -107,6 +109,8 @@ import type {
   PollItem,
   SiteFooterSettings,
 } from './types';
+
+const DEFAULT_DOCUMENT_TITLE = 'Iqtidorli Talabalar – TKTI Yangiyer filiali portali';
 
 export default function App() {
   // Authentication & Session
@@ -213,37 +217,92 @@ export default function App() {
     }
   };
 
+  const clearDetailPathnameIfNeeded = () => {
+    const p = window.location.pathname || '';
+    if (
+      p.startsWith('/tadbir/') ||
+      p.startsWith('/event/') ||
+      p.startsWith('/elon/') ||
+      p.startsWith('/announcement/')
+    ) {
+      window.history.pushState(null, '', '/');
+    }
+  };
+
   const handleOpenEvent = (event: EventItem) => {
+    setSelectedPublicAnnouncement(null);
+    setSelectedDirection(null);
     setSelectedPublicEvent(event);
-    window.location.hash = `#event/${encodeURIComponent(event.id)}`;
+    if (currentView === 'public' || !currentUser) {
+      const nextPath = `/tadbir/${buildEntitySlug(event.title, event.id)}`;
+      if (window.location.pathname !== nextPath || window.location.hash) {
+        window.history.pushState({ view: 'event', id: event.id }, '', nextPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      window.location.hash = `#event/${encodeURIComponent(event.id)}`;
+    }
   };
 
   const handleCloseEvent = () => {
     setSelectedPublicEvent(null);
-    if (
-      window.location.hash.startsWith('#event/') ||
-      window.location.hash.startsWith('#events/') ||
-      window.location.hash.startsWith('#tadbir/')
+    const p = window.location.pathname || '';
+    const h = window.location.hash || '';
+    if (p.startsWith('/tadbir/') || p.startsWith('/event/')) {
+      window.history.pushState(null, '', '/');
+    } else if (
+      h.startsWith('#event/') ||
+      h.startsWith('#events/') ||
+      h.startsWith('#tadbir/')
     ) {
-      history.replaceState(null, '', window.location.pathname + window.location.search);
+      history.replaceState(null, '', p + window.location.search);
     }
   };
 
   const handleOpenAnnouncement = (ann: Announcement) => {
+    setSelectedPublicEvent(null);
+    setSelectedDirection(null);
     setSelectedPublicAnnouncement(ann);
-    window.location.hash = `#announcement/${encodeURIComponent(ann.id)}`;
+    if (currentView === 'public' || !currentUser) {
+      const nextPath = `/elon/${buildEntitySlug(ann.title, ann.id)}`;
+      if (window.location.pathname !== nextPath || window.location.hash) {
+        window.history.pushState({ view: 'announcement', id: ann.id }, '', nextPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      window.location.hash = `#announcement/${encodeURIComponent(ann.id)}`;
+    }
   };
 
   const handleCloseAnnouncement = () => {
     setSelectedPublicAnnouncement(null);
-    if (
-      window.location.hash.startsWith('#announcement/') ||
-      window.location.hash.startsWith('#announcements/') ||
-      window.location.hash.startsWith('#elon/')
+    const p = window.location.pathname || '';
+    const h = window.location.hash || '';
+    if (p.startsWith('/elon/') || p.startsWith('/announcement/')) {
+      window.history.pushState(null, '', '/');
+    } else if (
+      h.startsWith('#announcement/') ||
+      h.startsWith('#announcements/') ||
+      h.startsWith('#elon/')
     ) {
-      history.replaceState(null, '', window.location.pathname + window.location.search);
+      history.replaceState(null, '', p + window.location.search);
     }
   };
+
+  // Keep browser tab title synced with the currently open public event/announcement page
+  useEffect(() => {
+    if (currentView === 'public' || !currentUser) {
+      if (selectedPublicEvent) {
+        document.title = `${selectedPublicEvent.title} — TKTI Yangiyer filiali`;
+        return;
+      }
+      if (selectedPublicAnnouncement) {
+        document.title = `${selectedPublicAnnouncement.title} — TKTI Yangiyer filiali`;
+        return;
+      }
+    }
+    document.title = DEFAULT_DOCUMENT_TITLE;
+  }, [currentView, currentUser, selectedPublicEvent, selectedPublicAnnouncement]);
 
   const handleOpenProject = (proj: ProjectOrStartup) => {
     setSelectedPublicProject(proj);
@@ -364,54 +423,68 @@ export default function App() {
         searchParams.get('talaba');
       const qrStudentId = qrStudentIdRaw ? decodeURIComponent(qrStudentIdRaw.trim()) : null;
 
-      let targetEventId: string | null = null;
+      let rawEventParam: string | null = null;
       if (eventQuery) {
-        targetEventId = decodeURIComponent(eventQuery.trim());
+        rawEventParam = eventQuery.trim();
       } else if (hashPath.startsWith('#event/')) {
-        targetEventId = decodeURIComponent(hashPath.replace('#event/', '').trim());
+        rawEventParam = hashPath.replace('#event/', '').trim();
       } else if (hashPath.startsWith('#events/')) {
-        targetEventId = decodeURIComponent(hashPath.replace('#events/', '').trim());
+        rawEventParam = hashPath.replace('#events/', '').trim();
       } else if (hashPath.startsWith('#tadbir/')) {
-        targetEventId = decodeURIComponent(hashPath.replace('#tadbir/', '').trim());
+        rawEventParam = hashPath.replace('#tadbir/', '').trim();
+      } else if (pathname.startsWith('/tadbir/')) {
+        rawEventParam = pathname.replace('/tadbir/', '').trim();
       } else if (pathname.startsWith('/event/')) {
-        targetEventId = decodeURIComponent(pathname.replace('/event/', '').trim());
+        rawEventParam = pathname.replace('/event/', '').trim();
       }
 
-      if (targetEventId) {
-        const found = events.find(e => e.id === targetEventId);
+      if (rawEventParam) {
+        const targetEventId = extractIdFromSlug(rawEventParam);
+        const found = events.find(e => e.id === rawEventParam || e.id === targetEventId);
         if (found) {
           const sessionUser = currentUser || getCurrentUserSession();
           const isAdminSession = sessionUser?.role === 'admin' || sessionUser?.role === 'superAdmin';
           if (qrStudentId && isAdminSession) {
             setQrDeepLinkState({ event: found, studentId: qrStudentId });
           } else {
+            setSelectedPublicAnnouncement(null);
+            setSelectedDirection(null);
             setSelectedPublicEvent(found);
           }
           return;
         }
+      } else {
+        setSelectedPublicEvent(null);
       }
 
-      // 3. Announcement direct links: #announcement/id, /announcement/id, ?announcement=id, #elon/id
+      // 3. Announcement direct links: #announcement/id, /elon/slug--id, /announcement/id, ?announcement=id, #elon/id
       const annQuery = searchParams.get('announcement') || searchParams.get('elon');
-      let targetAnnId: string | null = null;
+      let rawAnnParam: string | null = null;
       if (annQuery) {
-        targetAnnId = decodeURIComponent(annQuery.trim());
+        rawAnnParam = annQuery.trim();
       } else if (hash.startsWith('#announcement/')) {
-        targetAnnId = decodeURIComponent(hash.replace('#announcement/', '').trim());
+        rawAnnParam = hash.replace('#announcement/', '').trim();
       } else if (hash.startsWith('#announcements/')) {
-        targetAnnId = decodeURIComponent(hash.replace('#announcements/', '').trim());
+        rawAnnParam = hash.replace('#announcements/', '').trim();
       } else if (hash.startsWith('#elon/')) {
-        targetAnnId = decodeURIComponent(hash.replace('#elon/', '').trim());
+        rawAnnParam = hash.replace('#elon/', '').trim();
+      } else if (pathname.startsWith('/elon/')) {
+        rawAnnParam = pathname.replace('/elon/', '').trim();
       } else if (pathname.startsWith('/announcement/')) {
-        targetAnnId = decodeURIComponent(pathname.replace('/announcement/', '').trim());
+        rawAnnParam = pathname.replace('/announcement/', '').trim();
       }
 
-      if (targetAnnId) {
-        const found = announcements.find(a => a.id === targetAnnId);
+      if (rawAnnParam) {
+        const targetAnnId = extractIdFromSlug(rawAnnParam);
+        const found = announcements.find(a => a.id === rawAnnParam || a.id === targetAnnId);
         if (found) {
+          setSelectedPublicEvent(null);
+          setSelectedDirection(null);
           setSelectedPublicAnnouncement(found);
           return;
         }
+      } else {
+        setSelectedPublicAnnouncement(null);
       }
 
       // 4. Project direct links: #project/id, /project/id, ?project=id, #loyiha/id
@@ -498,10 +571,11 @@ export default function App() {
       }
 
       if (targetOlyId) {
+        const cleanOlyId = extractIdFromSlug(targetOlyId);
         const sessionUser = currentUser || getCurrentUserSession();
         const isAdminSession = sessionUser?.role === 'admin' || sessionUser?.role === 'superAdmin';
         const foundOly = olympiadTests.find(
-          o => o.id === targetOlyId && !o.isDeleted && (isAdminSession || o.status !== 'Qoralama')
+          o => (o.id === targetOlyId || o.id === cleanOlyId) && !o.isDeleted && (isAdminSession || o.status !== 'Qoralama')
         );
         if (foundOly) {
           if (sessionUser) {
@@ -1277,9 +1351,10 @@ export default function App() {
         onNotify={notify}
       />
 
+      {/* Keep popup modals exclusively for authenticated dashboards */}
       <PublicEventModal
-        isOpen={!!selectedPublicEvent}
-        event={selectedPublicEvent}
+        isOpen={Boolean(selectedPublicEvent && currentUser && currentView === 'dashboard')}
+        event={selectedPublicEvent ? events.find(e => e.id === selectedPublicEvent.id) || selectedPublicEvent : null}
         currentUser={currentUser}
         studentProfile={currentStudentProfile}
         onClose={handleCloseEvent}
@@ -1308,8 +1383,12 @@ export default function App() {
       />
 
       <PublicAnnouncementModal
-        isOpen={!!selectedPublicAnnouncement}
-        announcement={selectedPublicAnnouncement}
+        isOpen={Boolean(selectedPublicAnnouncement && currentUser && currentView === 'dashboard')}
+        announcement={
+          selectedPublicAnnouncement
+            ? announcements.find(a => a.id === selectedPublicAnnouncement.id) || selectedPublicAnnouncement
+            : null
+        }
         onClose={handleCloseAnnouncement}
         onNotify={notify}
       />
@@ -1364,6 +1443,9 @@ export default function App() {
         onToggleView={view => {
           setCurrentView(view);
           setSelectedDirection(null);
+          setSelectedPublicEvent(null);
+          setSelectedPublicAnnouncement(null);
+          clearDetailPathnameIfNeeded();
           if (view === 'public') {
             setPublicSectionMode('home');
           }
@@ -1373,6 +1455,9 @@ export default function App() {
             setCurrentView('public');
           }
           setSelectedDirection(null);
+          setSelectedPublicEvent(null);
+          setSelectedPublicAnnouncement(null);
+          clearDetailPathnameIfNeeded();
           if (sectionId === 'top') {
             setPublicSectionMode('home');
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1416,7 +1501,32 @@ export default function App() {
         ) : currentView === 'public' || !currentUser ? (
           /* PUBLIC PORTAL: HOMEPAGE OR DIRECTION DETAIL */
           <div className="py-2">
-            {selectedDirection ? (
+            {selectedPublicEvent ? (
+              <PublicEventPage
+                event={events.find(e => e.id === selectedPublicEvent.id) || selectedPublicEvent}
+                relatedEvents={events}
+                currentUser={currentUser}
+                studentProfile={currentStudentProfile}
+                onBack={handleCloseEvent}
+                onOpenEvent={handleOpenEvent}
+                onOpenLogin={() => {
+                  setAuthInitialTab('login');
+                  setAuthModalOpen(true);
+                }}
+                onNotify={notify}
+              />
+            ) : selectedPublicAnnouncement ? (
+              <PublicAnnouncementPage
+                announcement={
+                  announcements.find(a => a.id === selectedPublicAnnouncement.id) ||
+                  selectedPublicAnnouncement
+                }
+                relatedAnnouncements={announcements}
+                onBack={handleCloseAnnouncement}
+                onOpenAnnouncement={handleOpenAnnouncement}
+                onNotify={notify}
+              />
+            ) : selectedDirection ? (
               <DirectionDetailView
                 directionName={selectedDirection}
                 students={students}
@@ -1668,6 +1778,9 @@ export default function App() {
           onOpenVerifyModal={() => setVerifyModalOpen(true)}
           onNavigateSection={sectionId => {
             setSelectedDirection(null);
+            setSelectedPublicEvent(null);
+            setSelectedPublicAnnouncement(null);
+            clearDetailPathnameIfNeeded();
             if (sectionId === 'yonalishlar' || sectionId === 'togaraklar') {
               setPublicSectionMode(sectionId);
               window.scrollTo({ top: 0, behavior: 'smooth' });

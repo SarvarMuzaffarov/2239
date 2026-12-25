@@ -57,7 +57,7 @@ export const PublicEventModal: React.FC<Props> = ({
       : '';
 
   const isOlimpiada = event.eventType === 'Olimpiada' || event.title.toLowerCase().includes('olimpiada');
-  const shareUrl = getShareUrl('event', event.id);
+  const shareUrl = getShareUrl('event', event.id, event.title);
 
   const isStudent = currentUser?.role === 'student';
   const isRegistered = Boolean(

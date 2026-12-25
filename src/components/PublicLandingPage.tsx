@@ -49,7 +49,7 @@ import type {
 } from '../types';
 import { hasPermission } from '../lib/permissions';
 import { DIRECTIONS, canonicalizeDirection } from '../constants/directions';
-import { getShareUrl, shareToTelegram, copyShareLink, shareOlympiadToTelegram } from '../lib/shareUtils';
+import { buildEntitySlug, getShareUrl, shareToTelegram, copyShareLink, shareOlympiadToTelegram } from '../lib/shareUtils';
 import { getOlympiadPhase, formatOlympiadDateTime } from '../lib/olympiadApi';
 import labTechImg from '../assets/images/olympiad_lab_tech_1797682823655.jpg';
 import { AutoLinkedText } from './AutoLinkedText';
@@ -158,9 +158,9 @@ export const PublicLandingPage: React.FC<Props> = ({
     }
   };
 
-  const handleCopy = async (e: React.MouseEvent, type: any, id: string, label: string) => {
+  const handleCopy = async (e: React.MouseEvent, type: any, id: string, label: string, title?: string) => {
     e.stopPropagation();
-    const url = getShareUrl(type, id);
+    const url = getShareUrl(type, id, title);
     const success = await copyShareLink(url);
     if (success) {
       setCopiedId(id);
@@ -709,7 +709,8 @@ export const PublicLandingPage: React.FC<Props> = ({
                     const isOlympiadEvent =
                       event.eventType === 'Olimpiada' || (event.title || '').toLowerCase().includes('olimpiada');
                     const isCopied = copiedId === event.id;
-                    const eventShareUrl = getShareUrl('event', event.id);
+                    const eventSlug = buildEntitySlug(event.title, event.id);
+                    const eventShareUrl = getShareUrl('event', event.id, event.title);
 
                     const calBadge = extractCalendarBadge(event.date);
                     const coverSrc = event.bannerUrl || (isOlympiadEvent ? labTechImg : BRANCH_FACADE_IMG);
@@ -763,7 +764,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                             </p>
                             <h4 className="text-base font-bold text-slate-900 hover:text-blue-900 transition-colors leading-snug line-clamp-2">
                               <a
-                                href={`/tadbir/${encodeURIComponent(event.id)}`}
+                                href={`/tadbir/${eventSlug}`}
                                 onClick={e => {
                                   e.preventDefault();
                                   onOpenEventDetail(event);
@@ -807,7 +808,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={e => handleCopy(e, 'event', event.id, event.title)}
+                                onClick={e => handleCopy(e, 'event', event.id, event.title, event.title)}
                                 className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                                   isCopied
                                     ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
@@ -956,7 +957,8 @@ export const PublicLandingPage: React.FC<Props> = ({
                         ? 'text-blue-900'
                         : 'text-slate-500';
                     const isCopied = copiedId === ol.id;
-                    const olShareUrl = getShareUrl('olympiad', ol.id);
+                    const olSlug = buildEntitySlug(ol.title, ol.id);
+                    const olShareUrl = getShareUrl('olympiad', ol.id, ol.title);
 
                     return (
                       <div
@@ -971,7 +973,7 @@ export const PublicLandingPage: React.FC<Props> = ({
 
                           <h4 className="text-base font-bold text-slate-900 hover:text-blue-900 transition-colors line-clamp-2 leading-snug">
                             <a
-                              href={`/olimpiada/${encodeURIComponent(ol.id)}`}
+                              href={`/olimpiada/${olSlug}`}
                               onClick={e => {
                                 e.preventDefault();
                                 if (onOpenOlympiadDetail) onOpenOlympiadDetail(ol);
@@ -996,7 +998,7 @@ export const PublicLandingPage: React.FC<Props> = ({
                           <div className="flex items-center justify-between gap-1.5">
                             <button
                               type="button"
-                              onClick={e => handleCopy(e, 'olympiad', ol.id, ol.title)}
+                              onClick={e => handleCopy(e, 'olympiad', ol.id, ol.title, ol.title)}
                               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
                                 isCopied
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
@@ -1130,7 +1132,7 @@ export const PublicLandingPage: React.FC<Props> = ({
 
                             <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-900 leading-snug line-clamp-2 transition-colors">
                               <a
-                                href={`/elon/${encodeURIComponent(ann.id)}`}
+                                href={`/elon/${buildEntitySlug(ann.title, ann.id)}`}
                                 onClick={e => {
                                   e.preventDefault();
                                   e.stopPropagation();
@@ -1151,7 +1153,7 @@ export const PublicLandingPage: React.FC<Props> = ({
 
                           <button
                             type="button"
-                            onClick={e => handleCopy(e, 'announcement', ann.id, ann.title)}
+                            onClick={e => handleCopy(e, 'announcement', ann.id, ann.title, ann.title)}
                             className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                               isCopied
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-300'

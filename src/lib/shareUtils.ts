@@ -17,11 +17,91 @@ export type ShareEntityType =
   | 'togaraklar'
   | 'olympiad';
 
+const UZBEK_CYRILLIC_MAP: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j',
+  з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
+  п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 'ts',
+  ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu',
+  я: 'ya', ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h',
+};
+
+/**
+ * Converts Uzbek Latin (including o‘, g‘, sh, ch, apostrophes) and Cyrillic titles
+ * into clean, lowercase ASCII kebab-case slugs with single hyphens only.
+ */
+export function slugifyUzbek(input?: string | null, maxLen = 65): string {
+  const raw = String(input || '').trim().toLowerCase();
+  if (!raw) return '';
+
+  // Normalize Uzbek modifiers/apostrophes and Turkish ş/ç/ğ/ı/ö/ü if pasted
+  let normalized = raw
+    .replace(/o[\u2018\u2019\u02BB\u02BC'`]/g, 'o')
+    .replace(/g[\u2018\u2019\u02BB\u02BC'`]/g, 'g')
+    .replace(/[\u2018\u2019\u02BB\u02BC'`"]/g, '')
+    .replace(/ş/g, 'sh')
+    .replace(/ç/g, 'ch')
+    .replace(/ğ/g, 'g')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ü/g, 'u');
+
+  let out = '';
+  for (const ch of normalized) {
+    out += UZBEK_CYRILLIC_MAP[ch] !== undefined ? UZBEK_CYRILLIC_MAP[ch] : ch;
+  }
+
+  // Replace non-alphanumeric chars with single hyphen (guaranteeing "--" never appears inside the slug)
+  out = out
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-');
+
+  if (out.length > maxLen) {
+    const sliced = out.slice(0, maxLen);
+    const lastDash = sliced.lastIndexOf('-');
+    out = (lastDash >= Math.floor(maxLen * 0.5) ? sliced.slice(0, lastDash) : sliced).replace(/-+$/g, '');
+  }
+
+  return out;
+}
+
+/**
+ * Builds a collision-free "sarlavha--id" URL segment so IDs containing single hyphens remain lossless.
+ */
+export function buildEntitySlug(title: string | undefined | null, id: string): string {
+  const cleanId = String(id || '').trim();
+  const encodedId = encodeURIComponent(cleanId);
+  const slug = slugifyUzbek(title);
+  return slug ? `${slug}--${encodedId}` : encodedId;
+}
+
+/**
+ * Extracts the exact database ID from either a "sarlavha--id" slug or a legacy plain "id".
+ */
+export function extractIdFromSlug(rawParam?: string | null): string {
+  const raw = String(rawParam || '').trim();
+  if (!raw) return '';
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+  const sepIndex = decoded.lastIndexOf('--');
+  if (sepIndex !== -1) {
+    const candidate = decoded.slice(sepIndex + 2).trim();
+    if (candidate) return candidate;
+  }
+  return decoded;
+}
+
 /**
  * Returns a universal, permanent public URL for any entity or section.
- * Works flawlessly across Telegram, WhatsApp, SMS, and direct browser visits.
+ * Works flawlessly across Telegram, WhatsApp, SMS, search engines, and direct browser visits.
  */
-export function getShareUrl(type: ShareEntityType, idOrSlug?: string): string {
+export function getShareUrl(type: ShareEntityType, idOrSlug?: string, title?: string): string {
   const origin = typeof window !== 'undefined' && window.location.origin
     ? window.location.origin
     : '';
@@ -32,13 +112,15 @@ export function getShareUrl(type: ShareEntityType, idOrSlug?: string): string {
     return `${origin}/#${type}`;
   }
 
-  const encodedId = encodeURIComponent(idOrSlug.trim());
+  const trimmedId = idOrSlug.trim();
+  const encodedId = encodeURIComponent(trimmedId);
+  const slugSegment = title ? buildEntitySlug(title, trimmedId) : encodedId;
 
   switch (type) {
     case 'event':
-      return `${origin}/tadbir/${encodedId}`;
+      return `${origin}/tadbir/${slugSegment}`;
     case 'announcement':
-      return `${origin}/elon/${encodedId}`;
+      return `${origin}/elon/${slugSegment}`;
     case 'project':
       return `${origin}/#project/${encodedId}`;
     case 'student':
@@ -50,7 +132,7 @@ export function getShareUrl(type: ShareEntityType, idOrSlug?: string): string {
     case 'club':
       return `${origin}/#club/${encodedId}`;
     case 'olympiad':
-      return `${origin}/olimpiada/${encodedId}`;
+      return `${origin}/olimpiada/${slugSegment}`;
     case 'togaraklar':
       return `${origin}/#togaraklar`;
     case 'section':
@@ -200,7 +282,7 @@ export function buildOlympiadTelegramDetails(olympiad: OlympiadShareInput): stri
  * Builds a complete, ready-to-publish Telegram channel post (with clickable link).
  */
 export function buildOlympiadTelegramPost(olympiad: OlympiadShareInput | OlympiadTest, customUrl?: string): string {
-  const shareUrl = customUrl || getShareUrl('olympiad', olympiad.id);
+  const shareUrl = customUrl || getShareUrl('olympiad', olympiad.id, olympiad.title);
   const category =
     olympiad.mode === 'practice'
       ? '📝 ONLINE MASHQ TESTI'
@@ -230,7 +312,7 @@ export function buildOlympiadTelegramPost(olympiad: OlympiadShareInput | Olympia
 }
 
 export function shareOlympiadToTelegram(olympiad: OlympiadShareInput | OlympiadTest, customUrl?: string): void {
-  const shareUrl = customUrl || getShareUrl('olympiad', olympiad.id);
+  const shareUrl = customUrl || getShareUrl('olympiad', olympiad.id, olympiad.title);
   shareToTelegram({
     title: olympiad.title,
     url: shareUrl,

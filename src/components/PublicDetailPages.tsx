@@ -1,0 +1,651 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  Calendar,
+  Clock,
+  MapPin,
+  Users,
+  CheckCircle2,
+  FileText,
+  FileDown,
+  UserCheck,
+  Copy,
+  Check,
+  Download,
+  Ticket,
+  User,
+} from 'lucide-react';
+import type { Announcement, EventItem, StudentProfile, UserAccount } from '../types';
+import { registerStudentForEvent, unregisterStudentFromEvent } from '../services/firestoreService';
+import { buildEntitySlug, copyShareLink, getShareUrl } from '../lib/shareUtils';
+import { AutoLinkedText } from './AutoLinkedText';
+import { downloadEventTicketPdf } from '../lib/eventTicketGenerator';
+import { isSafeImageUrl } from '../lib/storage';
+
+const BRANCH_FACADE_IMG = '/assets/aistudio/image_22fe2b54.png';
+
+function isSafeExternalLink(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/api/') || trimmed.startsWith('/assets/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+interface EventPageProps {
+  event: EventItem;
+  relatedEvents: EventItem[];
+  currentUser: UserAccount | null;
+  studentProfile: StudentProfile | null;
+  onBack: () => void;
+  onOpenEvent: (event: EventItem) => void;
+  onOpenLogin: () => void;
+  onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+export const PublicEventPage: React.FC<EventPageProps> = ({
+  event,
+  relatedEvents,
+  currentUser,
+  studentProfile,
+  onBack,
+  onOpenEvent,
+  onOpenLogin,
+  onNotify,
+}) => {
+  const [isRegistering, setIsRegistering] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [isDownloadingTicket, setIsDownloadingTicket] = useState(false);
+  const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
+
+  const validBannerUrl =
+    event.bannerUrl && isSafeImageUrl(event.bannerUrl) && failedBannerUrl !== event.bannerUrl
+      ? event.bannerUrl
+      : '';
+
+  const isOlimpiada =
+    event.eventType === 'Olimpiada' || (event.title || '').toLowerCase().includes('olimpiada');
+  const shareUrl = getShareUrl('event', event.id, event.title);
+
+  const isStudent = currentUser?.role === 'student';
+  const isRegistered = Boolean(
+    studentProfile?.id && event.participantIds?.includes(studentProfile.id)
+  );
+
+  const quota = event.participantsLimit || 0;
+  const participantCount = event.participantIds?.length || 0;
+  const isQuotaFull = quota > 0 && participantCount >= quota;
+  const remainingSeats = quota > 0 ? Math.max(0, quota - participantCount) : null;
+
+  const isOngoing = event.status === 'Davom etmoqda';
+  const isUpcoming = event.status === 'Rejalashtirilgan';
+  const statusColor = isOngoing
+    ? 'text-emerald-700'
+    : isUpcoming
+    ? 'text-blue-900'
+    : 'text-slate-500';
+
+  const safeDocUrl = event.documentUrl && isSafeExternalLink(event.documentUrl) ? event.documentUrl : '';
+
+  const otherEvents = relatedEvents
+    .filter(item => item.id !== event.id && !item.isDeleted)
+    .slice(0, 5);
+
+  const handleCopyLink = async () => {
+    const success = await copyShareLink(shareUrl);
+    if (success) {
+      setCopiedLink(true);
+      onNotify('success', 'Tadbir sahifasi havolasi nusxalandi!');
+      setTimeout(() => setCopiedLink(false), 2500);
+    } else {
+      onNotify('error', 'Havolani nusxalashda xatolik yuz berdi.');
+    }
+  };
+
+  const handleDownloadTicket = async () => {
+    if (!studentProfile) return;
+    setIsDownloadingTicket(true);
+    try {
+      await downloadEventTicketPdf({ event, student: studentProfile });
+      onNotify('success', 'Ishtirokchi chiptasi (PDF) muvaffaqiyatli yuklab olindi!');
+    } catch {
+      onNotify('error', 'Chiptani yuklab olishda xatolik yuz berdi.');
+    } finally {
+      setIsDownloadingTicket(false);
+    }
+  };
+
+  const handleToggleRegistration = async () => {
+    if (!currentUser) {
+      onOpenLogin();
+      return;
+    }
+    if (!isStudent || !studentProfile) {
+      onNotify('error', 'Faqat talabalar tadbirlarga ro‘yxatdan o‘tishi mumkin.');
+      return;
+    }
+    if (!isRegistered && isQuotaFull) {
+      onNotify('error', 'Ushbu tadbir uchun ajratilgan ishtirokchilar kvotasi to‘lgan.');
+      return;
+    }
+    setIsRegistering(true);
+    try {
+      if (isRegistered) {
+        await unregisterStudentFromEvent(event.id, studentProfile.id);
+        onNotify('info', 'Tadbirga ro‘yxatdan o‘tish bekor qilindi.');
+      } else {
+        await registerStudentForEvent(event.id, studentProfile.id, studentProfile);
+        onNotify(
+          'success',
+          isOlimpiada
+            ? 'Olimpiadaga muvaffaqiyatli ro‘yxatdan o‘tdingiz! Ishtirokchi chiptangizni yuklab olishingiz mumkin.'
+            : 'Tadbirga muvaffaqiyatli ro‘yxatdan o‘tdingiz!'
+        );
+      }
+    } catch (err: any) {
+      onNotify('error', err?.message || 'Xatolik yuz berdi.');
+    } finally {
+      setIsRegistering(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-10">
+      {/* Top navigation & breadcrumb */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4 text-blue-900" />
+          <span>Bosh sahifaga qaytish</span>
+        </button>
+
+        <nav aria-label="Yo‘l ko‘rsatkich" className="text-xs text-slate-500 flex items-center gap-1.5">
+          <a
+            href="/"
+            onClick={e => {
+              e.preventDefault();
+              onBack();
+            }}
+            className="text-blue-900 hover:underline font-semibold"
+          >
+            Bosh sahifa
+          </a>
+          <span aria-hidden="true">/</span>
+          <span>Tadbirlar</span>
+        </nav>
+      </div>
+
+      {/* Main 2-column content layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <article className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 overflow-hidden min-w-0">
+          {validBannerUrl && (
+            <div className="bg-slate-100 border-b border-slate-200">
+              <img
+                src={validBannerUrl}
+                alt={event.title}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedBannerUrl(event.bannerUrl || null)}
+                className="w-full max-h-[420px] object-cover block"
+              />
+            </div>
+          )}
+
+          <div className="p-6 sm:p-8 space-y-6">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold">
+                <span className="text-slate-600">
+                  {isOlimpiada ? 'Fan olimpiadasi' : event.eventType || 'Tadbir'}
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className={`font-bold ${statusColor}`}>{event.status}</span>
+                {isRegistered && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Siz ro‘yxatdan o‘tgansiz</span>
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 leading-tight tracking-tight">
+                {event.title}
+              </h1>
+            </div>
+
+            {/* Registered Student Ticket Banner */}
+            {isRegistered && studentProfile && (
+              <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
+                    <Ticket className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>Ishtirokchi chiptangiz tayyor</span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Tadbirga kirish uchun shaxsiy QR-kodli ishtirokchi chiptangizni yuklab oling.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadTicket}
+                  disabled={isDownloadingTicket}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isDownloadingTicket ? 'Yuklanmoqda...' : 'Chiptani yuklab olish (PDF)'}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Event Description */}
+            <div className="space-y-3 border-t border-slate-100 pt-5">
+              <h2 className="text-sm font-bold text-slate-900">Batafsil ma’lumot</h2>
+              <div className="max-w-prose">
+                <AutoLinkedText
+                  text={event.description}
+                  className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line block"
+                />
+              </div>
+            </div>
+
+            {/* Official Regulations Document */}
+            {safeDocUrl && (
+              <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-white border border-blue-100 text-blue-900 flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 truncate">
+                      Tadbir nizomi va talablari
+                    </p>
+                    <p className="text-xs text-slate-500">Rasmiy tasdiqlangan hujjat</p>
+                  </div>
+                </div>
+
+                <a
+                  href={safeDocUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-semibold rounded-xl text-xs shrink-0 transition-colors"
+                >
+                  <FileDown className="w-4 h-4" />
+                  <span>Nizomni ko‘rish</span>
+                </a>
+              </div>
+            )}
+
+            {/* Compact Copy Link Action */}
+            <div className="pt-4 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                  copiedLink
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                {copiedLink ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-slate-600" />
+                )}
+                <span>{copiedLink ? 'Nusxalandi' : 'Havolani nusxalash'}</span>
+              </button>
+            </div>
+          </div>
+        </article>
+
+        {/* Right sticky sidebar: Key facts, registration, and related events */}
+        <aside className="lg:col-span-4 lg:sticky lg:top-20 space-y-5 min-w-0">
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5">
+            <h2 className="text-sm font-bold text-slate-900">Tadbir ma’lumotlari</h2>
+
+            <dl className="space-y-3.5 text-xs">
+              <div className="flex items-start gap-3">
+                <Calendar className="w-4 h-4 text-blue-900 shrink-0 mt-0.5" />
+                <div>
+                  <dt className="text-slate-500 font-medium">Sana</dt>
+                  <dd className="text-slate-900 font-bold font-mono tabular-nums mt-0.5">
+                    {event.date || 'Belgilanmagan'}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <Clock className="w-4 h-4 text-blue-900 shrink-0 mt-0.5" />
+                <div>
+                  <dt className="text-slate-500 font-medium">Boshlanish vaqti</dt>
+                  <dd className="text-slate-900 font-bold mt-0.5">
+                    {event.time || 'Belgilanmagan'}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <MapPin className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div>
+                  <dt className="text-slate-500 font-medium">O‘tkazilish manzili</dt>
+                  <dd className="text-slate-900 font-bold mt-0.5">
+                    {event.location || 'TKTI Yangiyer filiali binosi'}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <Users className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+                <div>
+                  <dt className="text-slate-500 font-medium">Ro‘yxatdan o‘tganlar</dt>
+                  <dd className="text-slate-900 font-bold tabular-nums mt-0.5">
+                    {participantCount} {quota > 0 ? `/ ${quota}` : ''} nafar
+                    {quota > 0 && (
+                      <span
+                        className={`block text-[11px] font-medium mt-0.5 ${
+                          isQuotaFull ? 'text-rose-600 font-semibold' : 'text-slate-500'
+                        }`}
+                      >
+                        {isQuotaFull ? 'Kvota to‘lgan' : `${remainingSeats} ta bo‘sh o‘rin`}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              </div>
+            </dl>
+
+            {event.deadline && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200/80 text-xs">
+                <p className="text-rose-600 font-medium">Oxirgi muddat</p>
+                <p className="text-rose-900 font-bold mt-0.5 font-mono tabular-nums">
+                  {event.deadline}
+                </p>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-100">
+              {currentUser ? (
+                isStudent ? (
+                  <button
+                    type="button"
+                    disabled={isRegistering || (!isRegistered && isQuotaFull)}
+                    onClick={handleToggleRegistration}
+                    className={`w-full py-3 px-4 text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
+                      isRegistered
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                        : isQuotaFull
+                        ? 'bg-slate-200 text-slate-500'
+                        : 'bg-blue-900 hover:bg-blue-800 text-white'
+                    }`}
+                  >
+                    {isRegistering ? (
+                      <span>Yuklanmoqda...</span>
+                    ) : isRegistered ? (
+                      <span>Ro‘yxatdan o‘tishni bekor qilish</span>
+                    ) : isQuotaFull ? (
+                      <span>Kvota to‘lgan</span>
+                    ) : (
+                      <>
+                        <UserCheck className="w-4 h-4" />
+                        <span>
+                          {isOlimpiada ? 'Olimpiadaga ro‘yxatdan o‘tish' : 'Tadbirga ro‘yxatdan o‘tish'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <p className="text-xs text-slate-500 text-center">
+                    Tadbirlarga faqat talabalar hisobidan ro‘yxatdan o‘tiladi.
+                  </p>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenLogin}
+                  className="w-full py-3 px-4 text-xs font-bold rounded-xl bg-blue-900 hover:bg-blue-800 text-white transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>Ro‘yxatdan o‘tish uchun kiring</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {otherEvents.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100">
+                <h2 className="text-sm font-bold text-slate-900">Boshqa tadbirlar</h2>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {otherEvents.map(item => {
+                  const href = `/tadbir/${buildEntitySlug(item.title, item.id)}`;
+                  return (
+                    <a
+                      key={item.id}
+                      href={href}
+                      onClick={e => {
+                        e.preventDefault();
+                        onOpenEvent(item);
+                      }}
+                      className="block px-5 py-3.5 hover:bg-slate-50 transition-colors"
+                    >
+                      <p className="text-xs font-bold text-slate-900 hover:text-blue-900 leading-snug line-clamp-2">
+                        {item.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
+                        {item.date}
+                        {item.location ? ` · ${item.location}` : ''}
+                      </p>
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+};
+
+interface AnnouncementPageProps {
+  announcement: Announcement;
+  relatedAnnouncements: Announcement[];
+  onBack: () => void;
+  onOpenAnnouncement: (announcement: Announcement) => void;
+  onNotify?: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+export const PublicAnnouncementPage: React.FC<AnnouncementPageProps> = ({
+  announcement,
+  relatedAnnouncements,
+  onBack,
+  onOpenAnnouncement,
+  onNotify,
+}) => {
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
+
+  const validImageUrl =
+    announcement.imageUrl &&
+    isSafeImageUrl(announcement.imageUrl) &&
+    failedImageUrl !== announcement.imageUrl
+      ? announcement.imageUrl
+      : '';
+
+  const shareUrl = getShareUrl('announcement', announcement.id, announcement.title);
+  const otherAnnouncements = relatedAnnouncements
+    .filter(item => item.id !== announcement.id && !item.isDeleted && item.isPublished !== false)
+    .slice(0, 5);
+
+  const handleCopyLink = async () => {
+    const success = await copyShareLink(shareUrl);
+    if (success) {
+      setCopiedLink(true);
+      onNotify?.('success', "E'lon sahifasi havolasi nusxalandi!");
+      setTimeout(() => setCopiedLink(false), 2500);
+    } else {
+      onNotify?.('error', 'Havolani nusxalashda xatolik yuz berdi.');
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-10">
+      {/* Top navigation & breadcrumb */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4 text-blue-900" />
+          <span>Bosh sahifaga qaytish</span>
+        </button>
+
+        <nav aria-label="Yo‘l ko‘rsatkich" className="text-xs text-slate-500 flex items-center gap-1.5">
+          <a
+            href="/"
+            onClick={e => {
+              e.preventDefault();
+              onBack();
+            }}
+            className="text-blue-900 hover:underline font-semibold"
+          >
+            Bosh sahifa
+          </a>
+          <span aria-hidden="true">/</span>
+          <span>Universitet e’lonlari</span>
+        </nav>
+      </div>
+
+      {/* Main 2-column content layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <article className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 overflow-hidden min-w-0">
+          {validImageUrl && (
+            <div className="bg-slate-100 border-b border-slate-200">
+              <img
+                src={validImageUrl}
+                alt={announcement.title}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedImageUrl(announcement.imageUrl || null)}
+                className="w-full max-h-[420px] object-cover block"
+              />
+            </div>
+          )}
+
+          <div className="p-6 sm:p-8 space-y-6">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-500">
+                <span className="text-blue-900 font-bold">
+                  {announcement.audience || 'Umumiy e’lon'}
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{announcement.date}</span>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <User className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{announcement.createdByName || "Filial ma'muriyati"}</span>
+                </span>
+              </div>
+
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 leading-tight tracking-tight">
+                {announcement.title}
+              </h1>
+            </div>
+
+            <div className="border-t border-slate-100 pt-5 max-w-prose">
+              <AutoLinkedText
+                text={announcement.content}
+                className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line block"
+              />
+            </div>
+
+            {/* Compact Copy Link Action */}
+            <div className="pt-4 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                  copiedLink
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                {copiedLink ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-slate-600" />
+                )}
+                <span>{copiedLink ? 'Nusxalandi' : 'Havolani nusxalash'}</span>
+              </button>
+            </div>
+          </div>
+        </article>
+
+        {/* Right sticky sidebar: Recent announcements */}
+        <aside className="lg:col-span-4 lg:sticky lg:top-20 space-y-5 min-w-0">
+          {otherAnnouncements.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100">
+                <h2 className="text-sm font-bold text-slate-900">So‘nggi e’lonlar</h2>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {otherAnnouncements.map(item => {
+                  const href = `/elon/${buildEntitySlug(item.title, item.id)}`;
+                  const thumbSrc =
+                    item.imageUrl && isSafeImageUrl(item.imageUrl)
+                      ? item.imageUrl
+                      : BRANCH_FACADE_IMG;
+
+                  return (
+                    <a
+                      key={item.id}
+                      href={href}
+                      onClick={e => {
+                        e.preventDefault();
+                        onOpenAnnouncement(item);
+                      }}
+                      className="flex items-start gap-3 px-4 py-3.5 hover:bg-slate-50 transition-colors"
+                    >
+                      <div className="w-12 h-12 rounded-xl bg-slate-100 overflow-hidden border border-slate-200/70 shrink-0">
+                        <img
+                          src={thumbSrc}
+                          alt={item.title}
+                          referrerPolicy="no-referrer"
+                          onError={e => {
+                            const img = e.currentTarget;
+                            if (!img.src.endsWith(BRANCH_FACADE_IMG)) img.src = BRANCH_FACADE_IMG;
+                          }}
+                          className="w-full h-full object-cover object-[center_30%] block"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-slate-900 hover:text-blue-900 leading-snug line-clamp-2">
+                          {item.title}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
+                          {item.date}
+                        </p>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+};

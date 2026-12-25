@@ -1061,6 +1061,85 @@ function stripWhitespace(raw: any): string {
   return String(raw ?? '').replace(/\s+/g, ' ').trim();
 }
 
+const UZBEK_CYRILLIC_SLUG_MAP: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j',
+  з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
+  п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 'ts',
+  ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu',
+  я: 'ya', ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h',
+};
+
+function slugifyUzbek(input: any, maxLen = 65): string {
+  const raw = String(input || '').trim().toLowerCase();
+  if (!raw) return '';
+  let normalized = raw
+    .replace(/o[\u2018\u2019\u02BB\u02BC'`]/g, 'o')
+    .replace(/g[\u2018\u2019\u02BB\u02BC'`]/g, 'g')
+    .replace(/[\u2018\u2019\u02BB\u02BC'`"]/g, '')
+    .replace(/ş/g, 'sh')
+    .replace(/ç/g, 'ch')
+    .replace(/ğ/g, 'g')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ü/g, 'u');
+  let out = '';
+  for (const ch of normalized) {
+    out += UZBEK_CYRILLIC_SLUG_MAP[ch] !== undefined ? UZBEK_CYRILLIC_SLUG_MAP[ch] : ch;
+  }
+  out = out
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-');
+  if (out.length > maxLen) {
+    const sliced = out.slice(0, maxLen);
+    const lastDash = sliced.lastIndexOf('-');
+    out = (lastDash >= Math.floor(maxLen * 0.5) ? sliced.slice(0, lastDash) : sliced).replace(/-+$/g, '');
+  }
+  return out;
+}
+
+function buildEntitySlug(title: any, id: any): string {
+  const cleanId = String(id || '').trim();
+  const encodedId = encodeURIComponent(cleanId);
+  const slug = slugifyUzbek(title);
+  return slug ? `${slug}--${encodedId}` : encodedId;
+}
+
+function extractIdFromSlug(rawParam: any): string {
+  const raw = String(rawParam || '').trim();
+  if (!raw) return '';
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+  const sepIndex = decoded.lastIndexOf('--');
+  if (sepIndex !== -1) {
+    const candidate = decoded.slice(sepIndex + 2).trim();
+    if (candidate) return candidate;
+  }
+  return decoded;
+}
+
+function findItemBySlugOrId(items: Record<string, any>[], rawParam: string): Record<string, any> | undefined {
+  const raw = String(rawParam || '').trim();
+  if (!raw) return undefined;
+  const extracted = extractIdFromSlug(raw);
+  let exact = items.find(item => String(item.id) === raw || String(item.id) === extracted);
+  if (exact) return exact;
+  // Extra safety fallback if a single-hyphen legacy slug was shared
+  if (extracted.includes('-') && !raw.includes('--')) {
+    const lastSeg = extracted.slice(extracted.lastIndexOf('-') + 1).trim();
+    if (lastSeg) {
+      exact = items.find(item => String(item.id) === lastSeg);
+    }
+  }
+  return exact;
+}
+
 function truncateAtWord(raw: string, maxLen: number): string {
   const clean = stripWhitespace(raw);
   if (clean.length <= maxLen) return clean;
@@ -1157,11 +1236,11 @@ function buildSitemapXml(feed: Record<string, any>): string {
   </url>`);
 
   for (const ann of announcements) {
-    const id = encodeURIComponent(String(ann.id));
+    const slug = buildEntitySlug(ann.title, ann.id);
     const modMs = parseFlexibleDateMs(ann.updatedAt || ann.createdAt, ann.date);
     const imgUrl = safeAbsoluteUrl(ann.imageUrl, origin);
     urls.push(`  <url>
-    <loc>${escapeXml(`${origin}/elon/${id}`)}</loc>
+    <loc>${escapeXml(`${origin}/elon/${slug}`)}</loc>
     <lastmod>${escapeXml(modMs ? toIsoDate(modMs) : nowIso)}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>${
@@ -1177,11 +1256,11 @@ function buildSitemapXml(feed: Record<string, any>): string {
   }
 
   for (const ev of events) {
-    const id = encodeURIComponent(String(ev.id));
+    const slug = buildEntitySlug(ev.title, ev.id);
     const modMs = parseFlexibleDateMs(ev.updatedAt || ev.createdAt, ev.date);
     const imgUrl = safeAbsoluteUrl(ev.bannerUrl, origin);
     urls.push(`  <url>
-    <loc>${escapeXml(`${origin}/tadbir/${id}`)}</loc>
+    <loc>${escapeXml(`${origin}/tadbir/${slug}`)}</loc>
     <lastmod>${escapeXml(modMs ? toIsoDate(modMs) : nowIso)}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>${
@@ -1197,10 +1276,10 @@ function buildSitemapXml(feed: Record<string, any>): string {
   }
 
   for (const ol of olympiads) {
-    const id = encodeURIComponent(String(ol.id));
+    const slug = buildEntitySlug(ol.title, ol.id);
     const modMs = parseFlexibleDateMs(ol.updatedAt || ol.createdAt, ol.startTime);
     urls.push(`  <url>
-    <loc>${escapeXml(`${origin}/olimpiada/${id}`)}</loc>
+    <loc>${escapeXml(`${origin}/olimpiada/${slug}`)}</loc>
     <lastmod>${escapeXml(modMs ? toIsoDate(modMs) : nowIso)}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
@@ -1224,7 +1303,7 @@ function buildNewsSitemapXml(feed: Record<string, any>): string {
     const pubMs = parseFlexibleDateMs(ann.createdAt, ann.date);
     if (pubMs >= cutoffMs) {
       entries.push({
-        loc: `${origin}/elon/${encodeURIComponent(String(ann.id))}`,
+        loc: `${origin}/elon/${buildEntitySlug(ann.title, ann.id)}`,
         title: stripWhitespace(ann.title),
         pubMs,
       });
@@ -1235,7 +1314,7 @@ function buildNewsSitemapXml(feed: Record<string, any>): string {
     const pubMs = parseFlexibleDateMs(ev.createdAt, ev.date);
     if (pubMs >= cutoffMs) {
       entries.push({
-        loc: `${origin}/tadbir/${encodeURIComponent(String(ev.id))}`,
+        loc: `${origin}/tadbir/${buildEntitySlug(ev.title, ev.id)}`,
         title: stripWhitespace(ev.title),
         pubMs,
       });
@@ -1284,7 +1363,7 @@ function buildRssXml(feed: Record<string, any>): string {
     const pubMs = parseFlexibleDateMs(ann.createdAt, ann.date) || Date.now();
     items.push({
       title: stripWhitespace(ann.title),
-      link: `${origin}/elon/${encodeURIComponent(String(ann.id))}`,
+      link: `${origin}/elon/${buildEntitySlug(ann.title, ann.id)}`,
       description: truncateAtWord(String(ann.content || ann.title), 320),
       pubMs,
       category: `E'lon · ${stripWhitespace(ann.audience || 'Umumiy')}`,
@@ -1296,7 +1375,7 @@ function buildRssXml(feed: Record<string, any>): string {
     const pubMs = parseFlexibleDateMs(ev.createdAt, ev.date) || Date.now();
     items.push({
       title: stripWhitespace(ev.title),
-      link: `${origin}/tadbir/${encodeURIComponent(String(ev.id))}`,
+      link: `${origin}/tadbir/${buildEntitySlug(ev.title, ev.id)}`,
       description: truncateAtWord(String(ev.description || ev.title), 320),
       pubMs,
       category: stripWhitespace(ev.eventType || 'Tadbir'),
@@ -1308,7 +1387,7 @@ function buildRssXml(feed: Record<string, any>): string {
     const pubMs = parseFlexibleDateMs(ol.createdAt, ol.startTime) || Date.now();
     items.push({
       title: stripWhitespace(ol.title),
-      link: `${origin}/olimpiada/${encodeURIComponent(String(ol.id))}`,
+      link: `${origin}/olimpiada/${buildEntitySlug(ol.title, ol.id)}`,
       description: truncateAtWord(
         String(ol.description || `${ol.subject || 'Fan'} bo‘yicha onlayn olimpiada`),
         320
@@ -1614,7 +1693,8 @@ function buildSeoPageHtml(
 ): { status: number; html: string } {
   const origin = getCanonicalOrigin();
   const type = String(rawType || '').trim().toLowerCase();
-  const id = String(rawId || '').trim().slice(0, 120);
+  const rawParam = String(rawId || '').trim().slice(0, 220);
+  const extractedId = extractIdFromSlug(rawParam);
   const { events, announcements, olympiads } = getSeoCollectionsData(feed);
   const logoAbsUrl = `${origin}${SITE_LOGO_PATH}`;
   const defaultImg = `${origin}${BRANCH_FALLBACK_IMAGE_PATH}`;
@@ -1622,17 +1702,17 @@ function buildSeoPageHtml(
   const relatedLinksHtml = (() => {
     const list: Array<{ href: string; title: string; date: string }> = [];
     for (const a of announcements.slice(0, 3)) {
-      if (type === 'announcement' && String(a.id) === id) continue;
+      if ((type === 'announcement' || type === 'elon') && String(a.id) === extractedId) continue;
       list.push({
-        href: `/elon/${encodeURIComponent(String(a.id))}`,
+        href: `/elon/${buildEntitySlug(a.title, a.id)}`,
         title: stripWhitespace(a.title),
         date: stripWhitespace(a.date || ''),
       });
     }
     for (const e of events.slice(0, 3)) {
-      if (type === 'event' && String(e.id) === id) continue;
+      if ((type === 'event' || type === 'tadbir') && String(e.id) === extractedId) continue;
       list.push({
-        href: `/tadbir/${encodeURIComponent(String(e.id))}`,
+        href: `/tadbir/${buildEntitySlug(e.title, e.id)}`,
         title: stripWhitespace(e.title),
         date: stripWhitespace(e.date || ''),
       });
@@ -1653,7 +1733,7 @@ function buildSeoPageHtml(
   })();
 
   if (type === 'announcement' || type === 'elon') {
-    const ann = announcements.find(a => String(a.id) === id);
+    const ann = findItemBySlugOrId(announcements, rawParam);
     if (!ann) {
       return {
         status: 404,
@@ -1673,7 +1753,8 @@ function buildSeoPageHtml(
     const titleText = stripWhitespace(ann.title);
     const fullTitle = `${truncateAtWord(titleText, 64)} — TKTI Yangiyer filiali`;
     const desc = truncateAtWord(String(ann.content || titleText), 158);
-    const canonicalUrl = `${origin}/elon/${encodeURIComponent(String(ann.id))}`;
+    const canonicalSlug = buildEntitySlug(ann.title, ann.id);
+    const canonicalUrl = `${origin}/elon/${canonicalSlug}`;
     const imageUrl = safeAbsoluteUrl(ann.imageUrl, origin) || defaultImg;
     const pubMs = parseFlexibleDateMs(ann.createdAt, ann.date);
     const modMs = parseFlexibleDateMs(ann.updatedAt || ann.createdAt, ann.date) || pubMs;
@@ -1747,7 +1828,7 @@ function buildSeoPageHtml(
   }
 
   if (type === 'event' || type === 'tadbir') {
-    const ev = events.find(e => String(e.id) === id);
+    const ev = findItemBySlugOrId(events, rawParam);
     if (!ev) {
       return {
         status: 404,
@@ -1767,7 +1848,8 @@ function buildSeoPageHtml(
     const titleText = stripWhitespace(ev.title);
     const fullTitle = `${truncateAtWord(titleText, 64)} — TKTI Yangiyer filiali`;
     const desc = truncateAtWord(String(ev.description || titleText), 158);
-    const canonicalUrl = `${origin}/tadbir/${encodeURIComponent(String(ev.id))}`;
+    const canonicalSlug = buildEntitySlug(ev.title, ev.id);
+    const canonicalUrl = `${origin}/tadbir/${canonicalSlug}`;
     const imageUrl = safeAbsoluteUrl(ev.bannerUrl, origin) || defaultImg;
     const startMs = parseFlexibleDateMs(ev.date, ev.createdAt);
     const portalUrl = `/#event/${encodeURIComponent(String(ev.id))}`;
@@ -1858,7 +1940,7 @@ function buildSeoPageHtml(
   }
 
   if (type === 'olympiad' || type === 'olimpiada') {
-    const ol = olympiads.find(o => String(o.id) === id);
+    const ol = findItemBySlugOrId(olympiads, rawParam);
     if (!ol) {
       return {
         status: 404,
@@ -1884,7 +1966,8 @@ function buildSeoPageHtml(
       ),
       158
     );
-    const canonicalUrl = `${origin}/olimpiada/${encodeURIComponent(String(ol.id))}`;
+    const canonicalSlug = buildEntitySlug(ol.title, ol.id);
+    const canonicalUrl = `${origin}/olimpiada/${canonicalSlug}`;
     const startMs = parseFlexibleDateMs(ol.startTime, ol.createdAt);
     const endMs = parseFlexibleDateMs(ol.endTime, '');
     const portalUrl = `/#olympiad/${encodeURIComponent(String(ol.id))}`;
