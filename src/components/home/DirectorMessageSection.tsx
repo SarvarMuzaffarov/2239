@@ -21,7 +21,7 @@ const LEADERSHIP_QUOTES: LeadershipQuote[] = [
     credentials: 'Texnika fanlari doktori, professor',
     quote:
       '«Bizning asosiy maqsadimiz – bilimli, tashabbuskor va mustaqil fikrlaydigan yoshlarni qo‘llab-quvvatlash, ularning salohiyatini ro‘yobga chiqarishdir».',
-    imageSrc: '/assets/aistudio/image_139a2890.png',
+    imageSrc: '/assets/aistudio/IMG_2067_a87e5bf6.jpeg',
     imageAlt: 'Xakimov Zafar Tulyaganovich — TKTI Yangiyer filiali direktori',
   },
 ];
